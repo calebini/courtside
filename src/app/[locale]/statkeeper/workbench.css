@@ -1,0 +1,18 @@
+.statkeeper-workbench { max-width: 1500px; }
+.sk-grid, .sk-teams { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.sk-panel { padding: 16px; margin: 16px 0; border: 1px solid #bbb; background: white; color: #182126; }
+.sk-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin: 8px 0; }
+.statkeeper-workbench label { display: grid; gap: 4px; margin: 6px 0; }
+.statkeeper-workbench input, .statkeeper-workbench select { padding: 6px; max-width: 100%; }
+.statkeeper-workbench button { margin: 3px; padding: 7px 10px; border: 1px solid #79838b; border-radius: 3px; }
+.statkeeper-workbench button[aria-pressed=true] { outline: 3px solid #244f90; }
+.statkeeper-workbench button:disabled { opacity: .5; cursor: not-allowed; }
+.statkeeper-workbench .sk-check { display: flex; align-items: center; gap: 8px; }
+.statkeeper-workbench .sk-check input { width: auto; }
+.statkeeper-workbench fieldset { min-width: 0; border: 1px solid #aaa; padding: 10px; }
+.statkeeper-workbench .sk-prominent { border: 3px solid #244f90; background: #f0f5fc; }
+.sk-video { min-height: 270px; }
+.sk-video iframe { width: 100%; min-height: 270px; border: 0; }
+.sk-feedback { padding: 10px; border: 1px solid #777; margin: 12px 0; }
+.sk-feedback pre { max-height: 180px; overflow: auto; font-size: 12px; }
+@media (max-width: 900px) { .sk-grid { grid-template-columns: 1fr; } }

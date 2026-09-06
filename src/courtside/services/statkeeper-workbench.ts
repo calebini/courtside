@@ -1,0 +1,34 @@
+import type {StatkeeperProfileDefinition} from '@/courtside/core/statkeeper-profile';
+import type {StatkeeperClockAnnotation, StatkeeperEvidenceWindow, StatkeeperPeriod} from '@/courtside/core/statkeeper-event-ledger';
+import type {StatkeeperPossessionSequence} from '@/courtside/core/statkeeper-possession';
+import type {StatkeeperCoverageDeclaration} from '@/courtside/core/statkeeper-coverage';
+import type {projectStatkeeperRevision} from '@/courtside/core/statkeeper-projection';
+import type {RecordStatkeeperOccurrenceCommand} from './record-statkeeper-occurrence';
+import type {CorrectStatkeeperOccurrenceCommand} from './correct-statkeeper-occurrence';
+import type {SetStatkeeperPossessionCommand} from './set-statkeeper-possession';
+import type {ReviewStatkeeperCommand} from './review-statkeeper-session';
+import type {SaveStatkeeperProgressCommand, StatkeeperProgress} from './save-statkeeper-progress';
+import type {StartStatkeeperSessionCommand} from './start-statkeeper-session';
+
+type WithoutActor<T> = T extends unknown ? Omit<T, 'actorAccountId'> : never;
+export type StatkeeperWorkbenchCommand = WithoutActor<RecordStatkeeperOccurrenceCommand | CorrectStatkeeperOccurrenceCommand
+  | SetStatkeeperPossessionCommand | ReviewStatkeeperCommand | SaveStatkeeperProgressCommand | StartStatkeeperSessionCommand>;
+export interface WorkbenchOccurrence {
+  occurrenceId: string; revisionId: string; revisionNumber: number; disposition: 'active' | 'void'; actionKey: string | null;
+  evidenceTimestampMs: number; evidenceWindow: StatkeeperEvidenceWindow | null; period: StatkeeperPeriod; clock: StatkeeperClockAnnotation;
+  participantSelections: {roleKey: string; playerId: string}[]; operatorNote: string | null;
+}
+export interface StatkeeperWorkbench {
+  game: {id: string; leagueId: string; seasonName: string; homeTeamId: string; homeTeamName: string; awayTeamId: string; awayTeamName: string;
+    homeScore: number; awayScore: number; eligibilityAt: string};
+  profileVersionId: string | null; profileVersionNumber: number | null; profile: StatkeeperProfileDefinition | null;
+  participants: {rosterMembershipId: string; playerId: string; displayName: string; seasonTeamId: string; participationStatus: 'appeared' | 'did_not_play'}[];
+  session: null | {
+    id: string; status: string; ledgerVersion: number; progressVersion: number; progress: StatkeeperProgress; videoId: string;
+    possession: readonly StatkeeperPossessionSequence[]; previousPossession: readonly StatkeeperPossessionSequence[] | null;
+    occurrences: WorkbenchOccurrence[]; coverage: readonly StatkeeperCoverageDeclaration[];
+    preview: Pick<ReturnType<typeof projectStatkeeperRevision>, 'playerLines' | 'teams' | 'warnings' | 'coverageStale' | 'discrepancyAcceptanceRequired'>;
+  };
+}
+export type WorkbenchActionResponse = {status: 'accepted'; data: StatkeeperWorkbench | null; commandId: string}
+  | {status: 'rejected'; rule: string} | {status: 'retryable'};

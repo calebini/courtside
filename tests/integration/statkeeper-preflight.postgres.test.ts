@@ -201,6 +201,21 @@ describeWithDatabase('PostgreSQL Statkeeper profile and Capture Session prefligh
     return {service, profile, profileCommand, command, session: await service.startSession(command)};
   }
 
+  it('requires browser-confirmed profile and roster to match the transaction-time preflight', async () => {
+    const svc = services();
+    await svc.activateProfile({type:'activate_statkeeper_profile',commandId:'e2000000-0000-4000-8000-000000000011',
+      actorAccountId:ids.actor,leagueId:ids.league,expectedCurrentProfileVersionId:null,definition:statkeeperProfileFixture()});
+    const command = {type:'start_statkeeper_session' as const,commandId:'e2000000-0000-4000-8000-000000000012',actorAccountId:ids.actor,
+      gameId:ids.game,youtubeMedia:{kind:'provider_asset_id' as const,value:'browser_fixture'},didNotPlayRosterMembershipIds:[],
+      confirmedProfileVersionId:ids.profile,confirmedRosterMembershipIds:[ids.membershipA]};
+    await expect(svc.startSession({...command,confirmedProfileVersionId:'e2000000-0000-4000-8000-000000000099',
+      confirmedRosterMembershipIds:[ids.membershipA,ids.membershipB]})).rejects.toMatchObject({report:{violatedRule:'statkeeper.session.preflight_changed'}});
+    await expect(svc.startSession(command)).rejects.toMatchObject({report:{violatedRule:'statkeeper.session.preflight_changed'}});
+    expect((await pool.query('select count(*)::int as count from statkeeper_capture_sessions')).rows[0].count).toBe(0);
+    expect(await svc.startSession({...command,confirmedRosterMembershipIds:[ids.membershipB,ids.membershipA]})).toMatchObject({captureSessionId:ids.session});
+    expect(await svc.startSession({...command,confirmedRosterMembershipIds:[ids.membershipA,ids.membershipB]})).toMatchObject({receiptReused:true});
+  });
+
   it('activates an immutable profile and atomically creates the canonical preflight snapshot', async () => {
     const {service, profile, profileCommand, command, session} = await activateAndStart();
 

@@ -29,6 +29,7 @@ export default async function AdminLayout({
         <div className="admin-brand-row">
           <Link className="wordmark" href={`/${locale}`}>COURTSIDE</Link>
           <div className="account-actions">
+            <Link className="button-link" href={`/${locale}/statkeeper`}>Statkeeper</Link>
             <Link className="button-link" href={`/${locale}/players`}>{t('myPlayers')}</Link>
             <span>{account?.displayName ?? identity.email}</span>
             <form action={signOut}>

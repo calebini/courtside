@@ -8,7 +8,7 @@ import {normalizeStatkeeperProfileDefinition} from '@/courtside/core/statkeeper-
 import type {StatkeeperReviewResult, StatkeeperReviewSession, StatkeeperReviewStore, StatkeeperReviewTransaction} from '@/courtside/services/review-statkeeper-session';
 import {loadStatkeeperAuthority} from './statkeeper-authority';
 
-class PostgresStatkeeperReviewTransaction implements StatkeeperReviewTransaction {
+export class PostgresStatkeeperReviewTransaction implements StatkeeperReviewTransaction {
   constructor(private readonly client: PoolClient, private readonly readOnly: boolean) {}
   async lockCommand(commandId: string) {
     await this.client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [commandId]);

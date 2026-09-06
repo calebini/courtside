@@ -78,6 +78,37 @@ Password: courtside-local-admin
 
 Member credentials are `member@courtside.local` / `courtside-local-member`. These credentials exist only in the project-local Supabase seed and must never be reused in a deployed environment. Local self-sign-up is open and requires confirmation through Inbucket; production needs an explicit registration mode, transactional email, and abuse controls.
 
+## Statkeeper Workbench
+
+The intentionally plain capture screen is at `/en/statkeeper` and `/fr/statkeeper`, linked from
+the administrator shell and eligible accounts' profile pages. Sign in as a League Administrator
+or an assigned League Statkeeper, select a completed Game, enter its YouTube URL, and confirm
+participation/DNP. The League must already have an active Statkeeping Profile, configured through
+the existing profile-activation service; this slice has no profile editor or automatic default.
+The normal seed does not activate one. The focused browser test provisions its own test profile.
+
+Set possession and the visible basketball clock, select a Player, then an action. Compound actions
+ask for their remaining participants. The player supplies video time automatically; the basketball
+clock is separate and must be updated by the operator. History entries seek the video and expose
+revision/void controls. Possession dependency conflicts may require an explicit possession undo
+before a correction can be accepted. Coverage controls produce provisional totals, not published
+member statistics. Resume context saves every 15 seconds when valid; use **Save resume position**
+before leaving. If a save outcome is uncertain, use **Retry same request** before navigating away.
+This is not offline capture; forcibly closing a page can lose unacknowledged input.
+
+Run the focused browser flow against a freshly reset disposable stack:
+
+```sh
+npm run db:reset
+TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres npx playwright test tests/e2e/statkeeper-workbench.spec.ts
+```
+
+The browser test substitutes the [official YouTube IFrame API](https://developers.google.com/youtube/iframe_api_reference)
+at the network boundary for deterministic timing and failure tests. Before deploying this surface,
+also smoke-test an actual embeddable recording in the target browser/origin: load, seek, sample a
+capture timestamp, and resume. A disabled or blocked embed must not manufacture a timestamp.
+Video capture, corrections, and review use the real application and local PostgreSQL in the tests.
+
 ## Implemented Slices
 
 The first slice is implemented by:

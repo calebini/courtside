@@ -21,6 +21,9 @@ export interface StartStatkeeperSessionCommand {
   readonly gameId: string;
   readonly youtubeMedia: YouTubeMediaReference;
   readonly didNotPlayRosterMembershipIds: readonly string[];
+  /** Browser preflight confirmation; both fields are supplied together. */
+  readonly confirmedProfileVersionId?: string;
+  readonly confirmedRosterMembershipIds?: readonly string[];
 }
 
 export interface StartStatkeeperSessionResult {
@@ -197,6 +200,12 @@ export function createStatkeeperSessionStartService(
         gameId: uuid(rawCommand.gameId, 'Game identity'),
         didNotPlayRosterMembershipIds
       };
+      if (rawCommand.confirmedProfileVersionId !== undefined || rawCommand.confirmedRosterMembershipIds !== undefined) {
+        if (!Array.isArray(rawCommand.confirmedRosterMembershipIds)) throw new RuleViolation('statkeeper.session.preflight_changed', 'Confirm the current preflight roster');
+        const confirmed = rawCommand.confirmedRosterMembershipIds.map((id) => uuid(id, 'Confirmed membership')).sort();
+        if (new Set(confirmed).size !== confirmed.length) throw new RuleViolation('statkeeper.session.preflight_changed', 'Confirmed roster cannot repeat a membership');
+        command = {...command, confirmedProfileVersionId: uuid(rawCommand.confirmedProfileVersionId, 'Confirmed Profile'), confirmedRosterMembershipIds: confirmed};
+      }
       media = normalizeYouTubeMediaReference(rawCommand.youtubeMedia);
     } catch (error) {
       if (!(error instanceof RuleViolation)) throw error;
@@ -211,6 +220,8 @@ export function createStatkeeperSessionStartService(
       actor_account_id: command.actorAccountId,
       did_not_play_roster_membership_ids: command.didNotPlayRosterMembershipIds,
       game_id: command.gameId,
+      ...(command.confirmedProfileVersionId ? {confirmed_profile_version_id: command.confirmedProfileVersionId,
+        confirmed_roster_membership_ids: command.confirmedRosterMembershipIds} : {}),
       media: {
         original_reference: media.originalReference,
         provider: media.provider,
@@ -296,6 +307,11 @@ export function createStatkeeperSessionStartService(
       }
 
       const existingMedia = await transaction.findGameMedia(game.leagueId, media);
+      if (command.confirmedProfileVersionId && (command.confirmedProfileVersionId !== profile.id
+        || JSON.stringify(command.confirmedRosterMembershipIds) !== JSON.stringify(eligible.map((p) => p.rosterMembershipId).sort()))) {
+        throw rejected(command, {currentStateOrCondition: 'preflight changed', violatedRule: 'statkeeper.session.preflight_changed',
+          message: 'Profile or eligible roster changed; review preflight again'});
+      }
       if (existingMedia && existingMedia.gameId !== game.id) {
         throw rejected(command, {
           entityType: 'Media',

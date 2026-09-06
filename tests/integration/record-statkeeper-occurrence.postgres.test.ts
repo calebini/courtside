@@ -11,6 +11,9 @@ import {PostgresStatkeeperPossessionStore} from '@/courtside/adapters/postgres/s
 import {PostgresStatkeeperReviewStore} from '@/courtside/adapters/postgres/statkeeper-review-store';
 import {createStatkeeperReviewService, createStatkeeperProjectionPreviewService} from '@/courtside/services/review-statkeeper-session';
 import type {StatkeeperCoverageDeclaration} from '@/courtside/core/statkeeper-coverage';
+import {createStatkeeperProgressService} from '@/courtside/services/save-statkeeper-progress';
+import {PostgresStatkeeperProgressStore} from '@/courtside/adapters/postgres/statkeeper-progress-store';
+import {loadStatkeeperWorkbench} from '@/courtside/adapters/postgres/statkeeper-workbench-store';
 import {possessionBasisHash, type StatkeeperPossessionSequence} from '@/courtside/core/statkeeper-possession';
 import {createStatkeeperPossessionService, type SetStatkeeperPossessionCommand} from '@/courtside/services/set-statkeeper-possession';
 import {createStatkeeperProfileActivationService} from '@/courtside/services/activate-statkeeper-profile';
@@ -1029,5 +1032,52 @@ describeWithDatabase('PostgreSQL Statkeeper occurrence capture and possession co
       await expect(reviewService()(reviewCommand(4))).rejects.toMatchObject({report: {violatedRule: 'statkeeper.review.state'}});
       expect(await state()).toEqual(before);
     }
+  });
+
+  it('saves and resumes operational progress without altering ledger, coverage, occurrence history, or audits', async () => {
+    await service()(command(randomUUID()));
+    await reviewService()(reviewCommand(3)); await reviewService()(coverageCommand(4));
+    const beforePreview = await preview();
+    const audits = (await pool.query('select count(*)::int as count from audit_records')).rows[0].count;
+    const progress = {type: 'save_statkeeper_progress' as const, commandId: randomUUID(), actorAccountId: ids.statkeeperAccount,
+      captureSessionId: ids.session, expectedProgressVersion: 0, playbackOffsetMs: 91250,
+      period: {kind: 'regulation' as const, ordinal: 2}, clock: {state: 'estimated' as const, remainingMs: 500000, reason: ' Écran flou '}, selectedSeasonTeamId: ids.seasonTeamB};
+    const save = createStatkeeperProgressService(new PostgresStatkeeperProgressStore(pool));
+    expect(await save(progress)).toMatchObject({progressVersion: 1, receiptReused: false});
+    expect(await save(progress)).toMatchObject({progressVersion: 1, receiptReused: true});
+    const workbench = await loadStatkeeperWorkbench(pool, ids.statkeeperAccount, ids.game);
+    expect(workbench.session).toMatchObject({ledgerVersion: 5, progressVersion: 1,
+      progress: {playbackOffsetMs: 91250, period: {kind:'regulation', ordinal:2}, clock: {state:'estimated', remainingMs:500000, reason:'Écran flou'}, selectedSeasonTeamId:ids.seasonTeamB}});
+    expect(workbench.participants[0]).not.toHaveProperty('actorAccountId');
+    expect((await preview()).projectionHash).toBe(beforePreview.projectionHash);
+    expect((await pool.query('select count(*)::int as count from audit_records')).rows[0].count).toBe(audits);
+    await expect(save({...progress, commandId:randomUUID()})).rejects.toMatchObject({rule:'statkeeper.progress.stale_progress_version'});
+    await expect(save({...progress, playbackOffsetMs:0})).rejects.toMatchObject({rule:'statkeeper.progress.stale_command_identity'});
+    await expect(loadStatkeeperWorkbench(pool, randomUUID(), ids.game)).rejects.toMatchObject({rule:'authorization.statkeeper_or_league_admin_required'});
+  });
+
+  it('rejects invalid progress and rolls back progress if receipt persistence fails', async () => {
+    const save = createStatkeeperProgressService(new PostgresStatkeeperProgressStore(pool));
+    const progress = {type:'save_statkeeper_progress' as const, commandId:randomUUID(), actorAccountId:ids.statkeeperAccount,
+      captureSessionId:ids.session, expectedProgressVersion:0, playbackOffsetMs:1000, period:{kind:'regulation' as const,ordinal:1},
+      clock:{state:'exact' as const,remainingMs:500000}, selectedSeasonTeamId:ids.seasonTeamA};
+    const before = await state();
+    await expect(save({...progress, clock:{state:'unavailable',reason:''}})).rejects.toMatchObject({rule:'statkeeper.progress.invalid'});
+    await expect(save({...progress, period:{kind:'regulation',ordinal:5}})).rejects.toMatchObject({rule:'statkeeper.progress.invalid'});
+    await expect(save({...progress, clock:{state:'exact',remainingMs:600001}})).rejects.toMatchObject({rule:'statkeeper.progress.invalid'});
+    await expect(save({...progress, selectedSeasonTeamId:randomUUID()})).rejects.toMatchObject({rule:'statkeeper.progress.invalid'});
+    await expect(save({...progress, actorAccountId:randomUUID()})).rejects.toMatchObject({rule:'authorization.statkeeper_or_league_admin_required'});
+    expect(await state()).toEqual(before);
+    const failing = {transaction: <T>(work: Parameters<PostgresStatkeeperProgressStore['transaction']>[0]) =>
+      new PostgresStatkeeperProgressStore(pool).transaction((tx) => work({
+        lockCommand: tx.lockCommand.bind(tx), findReceipt: tx.findReceipt.bind(tx), lockProgress: tx.lockProgress.bind(tx), hasAuthority: tx.hasAuthority.bind(tx),
+        persist: async (...args: Parameters<typeof tx.persist>) => {await tx.persist(...args); throw new Error('late receipt failure');}
+      })) as Promise<T>};
+    await expect(createStatkeeperProgressService(failing)(progress)).rejects.toThrow('late receipt failure');
+    expect(await state()).toEqual(before);
+    const race = await Promise.allSettled([save(progress),save({...progress,commandId:randomUUID(),playbackOffsetMs:2000})]);
+    expect(race.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(race.find((r) => r.status === 'rejected')).toMatchObject({reason:{rule:'statkeeper.progress.stale_progress_version'}});
+    expect(await state()).toMatchObject({ledger_version:before.ledger_version,progress_version:'1'});
   });
 });
