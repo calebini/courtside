@@ -11,6 +11,8 @@ import {PostgresStatkeeperPossessionStore} from '@/courtside/adapters/postgres/s
 import {PostgresStatkeeperReviewStore} from '@/courtside/adapters/postgres/statkeeper-review-store';
 import {createStatkeeperReviewService, createStatkeeperProjectionPreviewService} from '@/courtside/services/review-statkeeper-session';
 import type {StatkeeperCoverageDeclaration} from '@/courtside/core/statkeeper-coverage';
+import {createStatkeeperParticipationService} from '@/courtside/services/replace-statkeeper-participation';
+import {PostgresStatkeeperParticipationStore} from '@/courtside/adapters/postgres/statkeeper-participation-store';
 import {createStatkeeperProgressService} from '@/courtside/services/save-statkeeper-progress';
 import {PostgresStatkeeperProgressStore} from '@/courtside/adapters/postgres/statkeeper-progress-store';
 import {loadStatkeeperWorkbench} from '@/courtside/adapters/postgres/statkeeper-workbench-store';
@@ -1032,6 +1034,83 @@ describeWithDatabase('PostgreSQL Statkeeper occurrence capture and possession co
       await expect(reviewService()(reviewCommand(4))).rejects.toMatchObject({report: {violatedRule: 'statkeeper.review.state'}});
       expect(await state()).toEqual(before);
     }
+  });
+
+  function participationCommand(version: number, dnp: string[]) {
+    return {type: 'replace_statkeeper_participation' as const, captureSessionId: ids.session,
+      commandId: randomUUID(), actorAccountId: ids.statkeeperAccount, expectedLedgerVersion: version,
+      didNotPlayRosterMembershipIds: dnp};
+  }
+
+  it('preserves active credits, invalidates reviewed coverage and records private participation history', async () => {
+    const replace = createStatkeeperParticipationService(new PostgresStatkeeperParticipationStore(pool));
+    const captured = await service()(command(randomUUID()));
+    await reviewService()(reviewCommand(3));
+    await reviewService()(coverageCommand(4));
+    const before = await state();
+    const beforeProjection = await preview();
+    await expect(replace(ids.game, participationCommand(5, [ids.membershipA]))).rejects.toMatchObject({
+      rule: 'statkeeper.participation.active_assignment', conflict: {occurrenceId: ids.occurrence, evidenceTimestampMs: 42000}
+    });
+    for (const invalid of [[ids.membershipB, ids.membershipB], [randomUUID()], []]) {
+      await expect(replace(ids.game, participationCommand(5, invalid))).rejects.toThrow();
+    }
+    expect(await state()).toEqual(before);
+    const change = participationCommand(5, [ids.membershipB]);
+    const accepted = await replace(ids.game, change);
+    expect(accepted.ledgerVersion).toBe(6);
+    const after = await preview();
+    expect(after.playerLines.map((p) => p.playerId)).toEqual([ids.playerA]);
+    expect(after.coverageStale).toBe(true);
+    expect(after.ledgerBasisHash).not.toBe(beforeProjection.ledgerBasisHash);
+    expect((await pool.query('select actor_account_id, previous_dnp, replacement_dnp from statkeeper_participation_changes')).rows)
+      .toEqual([{actor_account_id: ids.statkeeperAccount, previous_dnp: [], replacement_dnp: [ids.membershipB]}]);
+    expect((await pool.query('select action from audit_records where action = $1', [change.type])).rows).toEqual([]);
+    expect((await pool.query('select id from player_stat_lines')).rows).toEqual([]);
+    expect(await state()).toMatchObject({lifecycle_status: 'in_review', progress_version: '0'});
+
+    // Historical assignments remain durable after voiding, but only the latest revision blocks DNP.
+    await createStatkeeperOccurrenceCorrectionService(new PostgresStatkeeperOccurrenceCorrectionStore(pool))({
+      ...correctionCommand('void_statkeeper_occurrence', captured.occurrenceRevisionId), expectedLedgerVersion: 6
+    });
+    expect((await replace(ids.game, participationCommand(7, [ids.membershipA, ids.membershipB]))).ledgerVersion).toBe(8);
+  });
+
+  it('serializes competing participation edits, replays the accepted set after revocation and rejects changed retries', async () => {
+    const replace = createStatkeeperParticipationService(new PostgresStatkeeperParticipationStore(pool));
+    const first = participationCommand(2, [ids.membershipB,ids.membershipA]);
+    const attempts = await Promise.allSettled([replace(ids.game, first), replace(ids.game, {...first, commandId: randomUUID()})]);
+    expect(attempts.filter((a) => a.status === 'fulfilled')).toHaveLength(1);
+    expect(attempts.find((a) => a.status === 'rejected')).toMatchObject({reason:{rule:'statkeeper.ledger.stale_version',currentLedgerVersion:3}});
+    const commandId = (await pool.query('select command_id from statkeeper_participation_changes')).rows[0].command_id;
+    await pool.query('update league_statkeeper_assignments set revoked_at = now(), revoked_by_account_id = $1 where id = $2',
+      [ids.adminAccount, ids.statkeeperAssignment]);
+    const retry = {...first, commandId, didNotPlayRosterMembershipIds:[ids.membershipA.toUpperCase(),ids.membershipB]};
+    expect(await replace(ids.game, retry)).toMatchObject({ledgerVersion:3,receiptReused:true});
+    await expect(replace(ids.game, {...retry, didNotPlayRosterMembershipIds:[]})).rejects.toMatchObject({rule:'command.idempotency'});
+    await expect(replace(randomUUID(), retry)).rejects.toMatchObject({rule:'authorization.statkeeper_or_league_admin_required'});
+    await expect(replace(ids.game, participationCommand(3, []))).rejects.toMatchObject({rule:'authorization.statkeeper_or_league_admin_required'});
+    for (const status of ['verified', 'published', 'abandoned']) {
+      await pool.query('update statkeeper_capture_sessions set lifecycle_status = $1 where id = $2', [status,ids.session]);
+      await expect(replace(ids.game, {...participationCommand(3, []), actorAccountId:ids.adminAccount}))
+        .rejects.toMatchObject({rule:'statkeeper.participation.state'});
+    }
+    expect(await state()).toMatchObject({ledger_version:'3',occurrence_count:0});
+  });
+
+  it('rolls back the DNP change, version and receipt if participation history cannot be appended', async () => {
+    const replace = createStatkeeperParticipationService(new PostgresStatkeeperParticipationStore(pool));
+    const before = await state();
+    // Force the last write of the transaction to fail; earlier participant and receipt writes must roll back.
+    await pool.query("alter table statkeeper_participation_changes add constraint test_history_failure check (false)");
+    try {
+      await expect(replace(ids.game, participationCommand(2, [ids.membershipA]))).rejects.toMatchObject({code: '23514'});
+    } finally {
+      await pool.query("alter table statkeeper_participation_changes drop constraint test_history_failure");
+    }
+    expect(await state()).toEqual(before);
+    expect((await loadStatkeeperWorkbench(pool, ids.statkeeperAccount, ids.game)).participants.every(
+      (p) => p.participationStatus === 'appeared')).toBe(true);
   });
 
   it('saves and resumes operational progress without altering ledger, coverage, occurrence history, or audits', async () => {

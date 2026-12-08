@@ -6,13 +6,14 @@ import type {projectStatkeeperRevision} from '@/courtside/core/statkeeper-projec
 import type {RecordStatkeeperOccurrenceCommand} from './record-statkeeper-occurrence';
 import type {CorrectStatkeeperOccurrenceCommand} from './correct-statkeeper-occurrence';
 import type {SetStatkeeperPossessionCommand} from './set-statkeeper-possession';
+import type {ParticipationConflict, ReplaceStatkeeperParticipationCommand} from './replace-statkeeper-participation';
 import type {ReviewStatkeeperCommand} from './review-statkeeper-session';
 import type {SaveStatkeeperProgressCommand, StatkeeperProgress} from './save-statkeeper-progress';
 import type {StartStatkeeperSessionCommand} from './start-statkeeper-session';
 
 type WithoutActor<T> = T extends unknown ? Omit<T, 'actorAccountId'> : never;
 export type StatkeeperWorkbenchCommand = WithoutActor<RecordStatkeeperOccurrenceCommand | CorrectStatkeeperOccurrenceCommand
-  | SetStatkeeperPossessionCommand | ReviewStatkeeperCommand | SaveStatkeeperProgressCommand | StartStatkeeperSessionCommand>;
+  | ReplaceStatkeeperParticipationCommand | SetStatkeeperPossessionCommand | ReviewStatkeeperCommand | SaveStatkeeperProgressCommand | StartStatkeeperSessionCommand>;
 export interface WorkbenchOccurrence {
   occurrenceId: string; revisionId: string; revisionNumber: number; disposition: 'active' | 'void'; actionKey: string | null;
   evidenceTimestampMs: number; evidenceWindow: StatkeeperEvidenceWindow | null; period: StatkeeperPeriod; clock: StatkeeperClockAnnotation;
@@ -31,4 +32,4 @@ export interface StatkeeperWorkbench {
   };
 }
 export type WorkbenchActionResponse = {status: 'accepted'; data: StatkeeperWorkbench | null; commandId: string}
-  | {status: 'rejected'; rule: string} | {status: 'retryable'};
+  | {status: 'rejected'; rule: string; currentLedgerVersion?: number; participationConflict?: ParticipationConflict} | {status: 'retryable'};

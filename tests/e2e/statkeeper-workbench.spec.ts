@@ -15,6 +15,8 @@ const awayId = '40000000-0000-4000-8000-000000000041';
 let pool: Pool;
 let gameId: string;
 let caseyId: string;
+let caseyName: string;
+let dnpName: string;
 let videoId: string;
 
 async function mockVideo(page: Page) {
@@ -48,7 +50,9 @@ test.describe('Statkeeper functional workbench', () => {
     pool = new Pool({connectionString: database});
     gameId = randomUUID(); videoId = `e2e_${randomUUID().replaceAll('-', '')}`; caseyId = randomUUID();
     const dnpId = randomUUID();
-    await pool.query('insert into players (id, league_id, display_name) values ($1,$3,$4),($2,$3,$5)', [caseyId,dnpId,leagueId,'Casey Durand','Taylor DNP']);
+    caseyName = `Casey ${caseyId.slice(0,8)}`;
+    dnpName = `Taylor ${dnpId.slice(0,8)}`;
+    await pool.query('insert into players (id, league_id, display_name) values ($1,$3,$4),($2,$3,$5)', [caseyId,dnpId,leagueId,caseyName,dnpName]);
     for (const player of [caseyId,dnpId]) await pool.query(`insert into roster_memberships (id,player_id,season_id,season_team_id,effective_from)
       values ($1,$2,'40000000-0000-4000-8000-000000000020',$3,'2026-06-01')`, [randomUUID(),player,homeId]);
     const active = (await pool.query('select active_statkeeping_profile_version_id from leagues where id = $1', [leagueId])).rows[0];
@@ -70,19 +74,23 @@ test.describe('Statkeeper functional workbench', () => {
     await mockVideo(page); await signIn(page);
     await page.goto(`/en/statkeeper?league=${leagueId}&game=${gameId}`);
     await page.getByLabel('YouTube video URL').fill(`https://www.youtube.com/watch?v=${videoId}`);
-    await page.getByLabel('Taylor DNP — Did not play', {exact: true}).check();
+    await page.getByLabel(`${dnpName} — Did not play`, {exact: true}).check();
     await page.getByLabel(/I confirm this game/).check(); await page.getByRole('button', {name: 'Start capture', exact: true}).click();
     await expect(page.getByRole('button', {name: 'Play', exact: true})).toBeEnabled();
-    await expect(page.getByRole('button', {name: 'Taylor DNP', exact: true})).toHaveCount(0);
+    await expect(page.getByRole('button', {name: dnpName, exact: true})).toHaveCount(0);
+    await page.getByText('Correct participation', {exact:true}).click();
+    await page.getByLabel(`${dnpName} — Did not play`, {exact:true}).uncheck();
+    await page.getByRole('button', {name:'Save participation'}).click(); await saved(page);
+    await expect(page.getByRole('button', {name:dnpName, exact:true})).toBeVisible();
     await page.getByLabel('Game clock (m:ss)', {exact: true}).fill('9:18');
     await page.getByRole('button', {name: 'Possession: Harbour Hawks', exact: true}).click(); await saved(page);
-    await at(page,42.125); await page.getByRole('button', {name: 'Avery Chen', exact: true}).click();
+    await at(page,42.125); await page.getByRole('button', {name: dnpName, exact: true}).click();
     // Distinguish actions by stable identity even when League labels are identical.
     await page.locator('button[data-action-key="assisted_two"]').click();
     await page.getByLabel('Assister', {exact: true}).selectOption(caseyId);
     await page.getByRole('button', {name: 'Record occurrence', exact: true}).click(); await saved(page);
     const history = page.getByRole('heading', {name: 'Captured occurrences', exact: true}).locator('..');
-    await expect(history.getByRole('row').filter({hasText:'0:42.125'})).toContainText('Avery Chen, Casey Durand');
+    await expect(history.getByRole('row').filter({hasText:'0:42.125'})).toContainText(`${dnpName}, ${caseyName}`);
     await expect(page.getByRole('heading', {name: 'Possession: Northside Comets', exact: true})).toBeVisible();
     const sessionId = (await pool.query('select id from statkeeper_capture_sessions where game_id = $1',[gameId])).rows[0].id;
     expect((await pool.query('select count(*)::int as count from statkeeper_statistical_events where capture_session_id = $1',[sessionId])).rows[0].count).toBe(2);
@@ -126,9 +134,19 @@ test.describe('Statkeeper functional workbench', () => {
     await page.getByLabel('Scoring', {exact:true}).selectOption('complete'); await page.getByLabel('Assists', {exact:true}).selectOption('complete');
     await page.getByRole('button', {name:'Save coverage'}).click(); await saved(page);
     await expect(page.getByText('Recorded points differ from the official score.').first()).toBeVisible();
+    const scoringRow = page.getByRole('row').filter({has: page.getByRole('rowheader', {name:dnpName,exact:true})});
+    await expect(scoringRow).toContainText('2');
+    await page.getByText('Correct participation', {exact:true}).click();
+    await page.getByLabel(`${dnpName} — Did not play`, {exact:true}).check();
+    await page.getByRole('button', {name:'Save participation'}).click();
+    await expect(page.locator('.sk-feedback')).toContainText(`${dnpName} is credited in the occurrence at 0:42.125`);
     await page.screenshot({path:'test-results/statkeeper-workbench-en.png',fullPage:true});
     await page.getByRole('link', {name:'Français', exact:true}).click();
     await expect(page.getByRole('heading', {name:'Atelier de statistiques'})).toBeVisible();
+    await page.getByText('Corriger la participation', {exact:true}).click();
+    await page.getByLabel('Avery Chen — N’a pas joué', {exact:true}).check();
+    await page.getByRole('button', {name:'Enregistrer la participation'}).click();
+    await expect(page.getByRole('button', {name:'Avery Chen',exact:true})).toHaveCount(0);
     await expect(page.getByRole('heading', {name:'Actions saisies'})).toBeVisible();
     await expect(page.getByRole('columnheader', {name:'PDS', exact:true})).toBeVisible();
     await expect(page.getByRole('button', {name:'Lecture', exact:true})).toBeEnabled();

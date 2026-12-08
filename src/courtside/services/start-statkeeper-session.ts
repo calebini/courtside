@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 
+import {normalizeDidNotPlayMembershipIds, sessionUuid as uuid} from '@/courtside/core/statkeeper-participation';
 import {RuleViolation} from '@/courtside/core/errors';
 import {
   normalizeYouTubeMediaReference,
@@ -10,7 +11,6 @@ import type {NormalizedStatkeeperProfile} from '@/courtside/core/statkeeper-prof
 import {statkeeperCanonicalHash} from '@/courtside/core/statkeeper-canonical-json';
 import type {GameStatus} from '@/courtside/core/game';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const COMMAND_TYPE = 'statkeeper.session_started';
 
 export interface StartStatkeeperSessionCommand {
@@ -160,13 +160,6 @@ function rejected(
   });
 }
 
-function uuid(value: unknown, label: string) {
-  if (typeof value !== 'string' || !UUID.test(value)) {
-    throw new RuleViolation('statkeeper.session.identity', `${label} must be a UUID`);
-  }
-  return value.toLowerCase();
-}
-
 export function createStatkeeperSessionStartService(
   store: StatkeeperSessionStore,
   dependencies: {readonly now?: () => Date; readonly newId?: () => string} = {}
@@ -183,16 +176,7 @@ export function createStatkeeperSessionStartService(
       if (rawCommand.type !== 'start_statkeeper_session') {
         throw new RuleViolation('statkeeper.session.command_type', 'Session command type is unsupported');
       }
-      if (!Array.isArray(rawCommand.didNotPlayRosterMembershipIds)) {
-        throw new RuleViolation('statkeeper.session.participation', 'DNP declaration must be an identity set');
-      }
-      const didNotPlayRosterMembershipIds = rawCommand.didNotPlayRosterMembershipIds.map((id) =>
-        uuid(id, 'DNP Roster Membership identity')
-      );
-      if (new Set(didNotPlayRosterMembershipIds).size !== didNotPlayRosterMembershipIds.length) {
-        throw new RuleViolation('statkeeper.session.participation', 'DNP identities must be unique');
-      }
-      didNotPlayRosterMembershipIds.sort();
+      const didNotPlayRosterMembershipIds = normalizeDidNotPlayMembershipIds(rawCommand.didNotPlayRosterMembershipIds);
       command = {
         ...rawCommand,
         commandId: uuid(rawCommand.commandId, 'Command identity'),

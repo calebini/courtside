@@ -62,7 +62,11 @@ function useCommands(data: StatkeeperWorkbench, setData: (data: StatkeeperWorkbe
         } else if (response.status === 'retryable') { setState('retryable'); setMessage(t('retryable')); }
         else {
           setState('rejected');
-          setMessage(response.rule.startsWith('authorization') ? t('accessChanged')
+          const conflict = response.participationConflict;
+          setMessage(conflict ? t('participationConflict', {
+            player: data.participants.find((p) => p.rosterMembershipId === conflict.rosterMembershipId)?.displayName ?? t('unknown'),
+            time: formatWorkbenchTime(conflict.evidenceTimestampMs)
+          }) : response.rule.startsWith('authorization') ? t('accessChanged')
             : response.rule.includes('stale') || response.rule.includes('preflight_changed') ? t('stale')
               : response.rule.includes('possession') ? t('possessionConflict') : t('rejected'));
         }
@@ -158,6 +162,9 @@ function Capture({data, setData, locale}: Props) {
       const key = command.type === 'record_statkeeper_occurrence' ? command.actionKey : command.replacement.actionKey;
       setPromptPossession(profile.captureActions.find((a) => a.actionKey === key)?.possessionEffect === 'prompt');
       setActionKey(null); setSelectedPlayer(null); setSelections({}); setEdit(null); setNote('');
+    }
+    if (command.type === 'replace_statkeeper_participation') {
+      setSelectedPlayer(null); setSelections({}); setActionKey(null); setEdit(null);
     }
     if (command.type === 'set_statkeeper_possession') setPromptPossession(false);
   });
@@ -274,8 +281,42 @@ function Capture({data, setData, locale}: Props) {
         <td>{profile.captureActions.find((a) => a.actionKey === o.actionKey)?.label[locale] ?? t('unknown')}</td><td>{t(o.disposition)} · {t('revision')} {o.revisionNumber}</td>
         <td><button disabled={locked || !o.actionKey} onClick={() => beginEdit(o)}>{t('edit')}</button>{' '}<button disabled={locked || o.disposition === 'void'} onClick={() => {if (window.confirm(t('confirmVoid'))) commands.dispatch({type: 'void_statkeeper_occurrence', ...base(), occurrenceId: o.occurrenceId, expectedOccurrenceRevisionId: o.revisionId});}}>{t('void')}</button></td></tr>)}
     </tbody></table></div></section>
+    {['capturing', 'in_review'].includes(session.status) &&
+      <ParticipationEditor key={session.ledgerVersion} data={data} locked={locked} dispatch={commands.dispatch}/>}
     <Review key={JSON.stringify(session.coverage)} data={data} locale={locale} locked={locked} dispatch={commands.dispatch}/>
   </section>;
+}
+
+function ParticipationEditor({data, locked, dispatch}: {
+  data: StatkeeperWorkbench; locked: boolean; dispatch: (command: StatkeeperWorkbenchCommand) => void;
+}) {
+  const t = useTranslations('Statkeeper');
+  const session = data.session!;
+  const [dnp, setDnp] = useState(() => new Set(data.participants
+    .filter((p) => p.participationStatus === 'did_not_play').map((p) => p.rosterMembershipId)));
+  const changed = data.participants.some((p) => dnp.has(p.rosterMembershipId) !== (p.participationStatus === 'did_not_play'));
+  function toggle(id: string) {
+    setDnp((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  }
+  return <details className="sk-panel"><summary>{t('correctParticipation')}</summary>
+    <p>{t('dnpHelp')}</p>
+    <fieldset disabled={locked}><legend>{t('participation')}</legend><div className="sk-teams">
+      {[data.game.homeTeamId, data.game.awayTeamId].map((id) => <fieldset key={id}>
+        <legend>{id === data.game.homeTeamId ? data.game.homeTeamName : data.game.awayTeamName}</legend>
+        {data.participants.filter((p) => p.seasonTeamId === id).map((p) => <label className="sk-check" key={p.rosterMembershipId}>
+          <input type="checkbox" checked={dnp.has(p.rosterMembershipId)} onChange={() => toggle(p.rosterMembershipId)}/>
+          {p.displayName} — {t('dnp')}
+        </label>)}
+      </fieldset>)}
+    </div><button disabled={!changed} onClick={() => dispatch({
+      type: 'replace_statkeeper_participation', commandId: crypto.randomUUID(), captureSessionId: session.id,
+      expectedLedgerVersion: session.ledgerVersion, didNotPlayRosterMembershipIds: [...dnp]
+    })}>{t('saveParticipation')}</button></fieldset>
+  </details>;
 }
 
 function Review({data, locale, locked, dispatch}: {data: StatkeeperWorkbench; locale: 'en' | 'fr'; locked: boolean; dispatch: (command: StatkeeperWorkbenchCommand) => void}) {

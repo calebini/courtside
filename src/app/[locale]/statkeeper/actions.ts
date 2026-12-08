@@ -7,6 +7,8 @@ import {PostgresStatkeeperOccurrenceStore} from '@/courtside/adapters/postgres/s
 import {PostgresStatkeeperOccurrenceCorrectionStore} from '@/courtside/adapters/postgres/statkeeper-occurrence-correction-store';
 import {PostgresStatkeeperPossessionStore} from '@/courtside/adapters/postgres/statkeeper-possession-store';
 import {PostgresStatkeeperReviewStore} from '@/courtside/adapters/postgres/statkeeper-review-store';
+import {PostgresStatkeeperParticipationStore} from '@/courtside/adapters/postgres/statkeeper-participation-store';
+import {createStatkeeperParticipationService, ParticipationInUse, StaleParticipation} from '@/courtside/services/replace-statkeeper-participation';
 import {PostgresStatkeeperProgressStore} from '@/courtside/adapters/postgres/statkeeper-progress-store';
 import {createStatkeeperSessionStartService} from '@/courtside/services/start-statkeeper-session';
 import {createStatkeeperOccurrenceRecordService} from '@/courtside/services/record-statkeeper-occurrence';
@@ -31,11 +33,16 @@ export async function executeStatkeeperAction(gameId: string, raw: StatkeeperWor
   if (!account) return {status: 'rejected', rule: 'authorization.statkeeper_or_league_admin_required'};
   if (!validId(gameId) || !raw || !validId(raw.commandId)) return {status: 'rejected', rule: 'statkeeper.command.invalid'};
   try {
-    const current = await loadStatkeeperWorkbench(pool, account.id, gameId);
     if (raw.type === 'start_statkeeper_session') {
+      await loadStatkeeperWorkbench(pool, account.id, gameId);
       if (raw.gameId !== gameId || !raw.confirmedProfileVersionId || !Array.isArray(raw.confirmedRosterMembershipIds)) throw new RuleViolation('statkeeper.session.preflight_changed', 'Confirm preflight');
       await createStatkeeperSessionStartService(new PostgresStatkeeperPreflightStore(pool))({...raw, actorAccountId: account.id});
+    } else if (raw.type === 'replace_statkeeper_participation') {
+      // The service binds the selected Game under the session lock, including on receipt-only replay.
+      await createStatkeeperParticipationService(new PostgresStatkeeperParticipationStore(pool))(
+        gameId, {...raw, actorAccountId: account.id});
     } else {
+      const current = await loadStatkeeperWorkbench(pool, account.id, gameId);
       if (!current.session || raw.captureSessionId !== current.session.id) throw new RuleViolation('authorization.statkeeper_or_league_admin_required', 'Session does not match game');
       const command = {...raw, actorAccountId: account.id};
       switch (command.type) {
@@ -48,6 +55,8 @@ export async function executeStatkeeperAction(gameId: string, raw: StatkeeperWor
       }
     }
   } catch (error) {
+    if (error instanceof StaleParticipation) return {status: 'rejected', rule: error.rule, currentLedgerVersion: error.currentLedgerVersion};
+    if (error instanceof ParticipationInUse) return {status: 'rejected', rule: error.rule, participationConflict: error.conflict};
     if (error instanceof RuleViolation) return {status: 'rejected', rule: error.rule};
     if (error instanceof Error && 'report' in error) {
       const report = error.report as {violatedRule?: string};
