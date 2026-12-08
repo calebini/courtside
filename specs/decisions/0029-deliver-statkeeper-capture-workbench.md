@@ -15,9 +15,13 @@ Decision 0021 remain authoritative; this decision does not weaken their remainin
 
 Deliver `/{locale}/statkeeper` inside the existing Courtside application, in English and French.
 League Administrators and assigned League Statkeepers see their authorized completed-game queue.
-Every read and command resolves trusted account identity on the server, checks current League
-authority, and binds the requested session to the selected Game. Browser-supplied actor identity
-is not trusted. Ordinary member access does not grant capture access.
+The server authenticates every request and binds any requested session to the selected Game.
+Fresh reads, including workbench refreshes, and new commands require current League capture
+authority. After revocation, a service that supports receipt replay may return only the original
+acknowledgement to the same authenticated actor. The command identity and canonical content must
+match the accepted command, and the Game/session binding still applies. For a start retry, use
+the session identified by the accepted start for that Game. Ordinary member access alone does
+not grant capture access.
 
 ### Preflight and capture
 
@@ -26,7 +30,7 @@ is not trusted. Ordinary member access does not grant capture access.
   possession behavior, and preview columns come from the immutable session Profile Version.
 - Show the Game, authoritative scores, eligible rosters, and Profile Version before starting.
   Require explicit participation confirmation and DNP exceptions. Browser start commands include
-  the confirmed Profile Version and complete eligible membership set; the transaction rejects
+  the confirmed Profile Version and complete eligible membership set; a fresh start rejects
   intervening changes rather than silently using a different preflight basis. Existing internal
   start callers may omit both confirmation fields together; their receipt identities stay stable.
 - Embed the canonical YouTube recording using its IFrame API. Playback time is read from the

@@ -31,6 +31,7 @@ REQUIRED_FILES = (
     "specs/statkeeper.md",
     "specs/statkeeper-capture-experience.md",
     "specs/statkeeper-initial-delivery.md",
+    "specs/statkeeper-interfaces.md",
     "specs/lifecycle.md",
     "specs/invariants.md",
     "specs/config.md",
@@ -64,6 +65,7 @@ REQUIRED_FILES = (
     "specs/decisions/0027-deliver-statkeeper-occurrence-corrections.md",
     "specs/decisions/0028-deliver-statkeeper-review-and-preview.md",
     "specs/decisions/0029-deliver-statkeeper-capture-workbench.md",
+    "specs/decisions/0030-separate-statkeeper-and-league-ownership.md",
     "specs/repo-standard.md",
     "docs/development.md",
     "docs/operations.md",
@@ -288,6 +290,7 @@ ACCEPTED_SPECS = (
     "specs/decisions/0026-deliver-statkeeper-possession-control.md",
     "specs/decisions/0027-deliver-statkeeper-occurrence-corrections.md",
     "specs/decisions/0028-deliver-statkeeper-review-and-preview.md",
+    "specs/decisions/0030-separate-statkeeper-and-league-ownership.md",
 )
 STATKEEPER_EXPERIENCE_SPEC = "specs/statkeeper-capture-experience.md"
 STATKEEPER_DELIVERY_SPEC = "specs/statkeeper-initial-delivery.md"

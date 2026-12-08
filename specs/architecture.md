@@ -1,8 +1,8 @@
 # Courtside Initial Architecture
 
 - Status: accepted
-- Spec version: 0.1.0
-- Last updated: 2026-08-17
+- Spec version: 0.1.1
+- Last updated: 2026-12-08
 
 ## Purpose
 
@@ -19,6 +19,18 @@ This specification translates the accepted domain and technology declarations in
 `src/app` is the Next.js delivery surface. It may invoke application services but does not own domain rules. No write-capable HTTP endpoint is exposed before Supabase Auth session verification and scoped League Administrator authorization are integrated.
 
 ## Transaction Strategy
+
+The accepted [Statkeeper/League ownership decision](decisions/0030-separate-statkeeper-and-league-ownership.md)
+separates capture/review from competition operations without separating deployment or persistence.
+Statkeeper owns profile semantics and capture evidence; League administration controls active-profile
+selection, Courtside Media owns stable media identity, and League statistics owns authoritative
+stat-line acceptance. Future publication remains a single atomic transaction coordinated by
+Statkeeper across those responsibilities. Current identity/access, audit, receipt, and transaction
+infrastructure remain shared; no raw internal ledger-append entry point becomes public.
+
+Statkeeper runs inside Courtside and uses its Game, Player, roster and authorization records.
+Each delivery slice adopts the [internal interface operations](statkeeper-interfaces.md) its
+workflow needs. Publication and member evidence navigation introduce their operations when delivered.
 
 Authoritative server-side mutations use `node-postgres` with parameterized SQL and an explicitly checked-out client for the full transaction. Runtime connections use a bounded pool configured by the PostgreSQL adapter. Supabase Data API calls are not combined to approximate an authoritative transaction, and PostgreSQL RPC functions are not used as a parallel application-service layer in this slice.
 
@@ -49,7 +61,13 @@ Standings are calculated projections and are not stored as editable rows. This s
 
 ## Failure Semantics
 
-Domain, lifecycle, authorization, and idempotency failures roll back the transaction. Rejections identify the entity, current state or condition, requested mutation, actor, violated rule, and that authoritative state was preserved. Infrastructure errors also roll back but remain operational failures rather than domain rejections.
+Domain, lifecycle, authorization, and idempotency failures roll back the transaction. Rejections identify the entity, current state or condition, requested mutation, actor, violated rule, and that authoritative state was preserved. Infrastructure failures before commit roll back the transaction and are reported as operational failures.
+
+A cache or response failure after commit preserves the committed records.
+For future Statkeeper publication specifically, reconcile an uncertain acknowledgement against the
+original command receipt and canonical Capture Session. Retry cache invalidation independently by
+Publication ID as specified in the
+[publication command](statkeeper-initial-delivery.md#publication-command).
 
 ## Deferred Surfaces
 
@@ -63,7 +81,11 @@ The fifth slice adds a public, read-only League portal for schedule, official re
 
 The sixth slice adds League-owned Player identity and time-effective Roster Membership history. A pure core models name and interval transitions; an application service owns current authorization, timezone resolution, idempotency, audit, addition, ending, and atomic same-Season transfer; PostgreSQL enforces same-League ownership, half-open non-overlap, and terminal closed history. A localized protected roster desk exposes the workflow without publishing Player records or granting member and Team Captain authority.
 
-The implementation now includes a staging-only League Administrator bootstrap service and PostgreSQL adapter behind a guarded, plan-first operator command. It still defers production authorization for that command, playoff correction conflicts, configuration amendment, persisted random draw, playoffs, detailed and public Player statistics, public Player profiles, media, spreadsheet import, public mutation APIs, and production deployment. Points-first Player Stat Lines extend the same pure-core, application-service, transactional PostgreSQL, authenticated Server Action, and append-only audit boundaries without affecting authoritative Game results or standings. Player Management Relationships, private member profile management, authenticated League-wide points visibility, Account onboarding, and initial staging authority extend the accepted boundaries through their dedicated specifications. Remaining surfaces must extend rather than bypass them.
+The implementation now includes a staging-only League Administrator bootstrap service and PostgreSQL adapter behind a guarded, plan-first operator command. It still defers production authorization for that command, playoff correction conflicts, configuration amendment, persisted random draw, playoffs, detailed and public Player statistics, public Player profiles, media capabilities beyond the canonical Game recording, spreadsheet import, public mutation APIs, and production deployment. Points-first Player Stat Lines extend the same pure-core, application-service, transactional PostgreSQL, authenticated Server Action, and append-only audit boundaries without affecting authoritative Game results or standings. Player Management Relationships, private member profile management, authenticated League-wide points visibility, Account onboarding, and initial staging authority extend the accepted boundaries through their dedicated specifications. Remaining surfaces must extend rather than bypass them.
+
+The Statkeeper workbench already supports playback of the canonical YouTube recording and captures
+its timestamp when the operator records an occurrence. [Decision 0029](decisions/0029-deliver-statkeeper-capture-workbench.md)
+defines the delivered Media scope.
 
 The accepted member-statistics delivery boundary reuses server-verified authentication and derives a
 read-only League-scoped projection from authoritative Games, Roster Membership attribution, and

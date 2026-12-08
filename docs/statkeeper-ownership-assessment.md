@@ -5,6 +5,11 @@
 - Status: assessment and recommendations for review, not an accepted architecture change
 - Scope: step 1 only; no code extraction, interface definition, migration, or deployment
 
+Resolution, 2026-12-08: the user approved the three ownership recommendations. They are ratified in
+[Decision 0030](../specs/decisions/0030-separate-statkeeper-and-league-ownership.md); the follow-on
+[interface proposal](../specs/statkeeper-interfaces.md) is step 2. The assessment below remains the
+historical step-1 record, not the current normative architecture.
+
 ## Conclusion
 
 Separate the capture-and-review capability from league operations inside the existing modular
