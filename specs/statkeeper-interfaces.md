@@ -240,7 +240,8 @@ Proposed operations on a server-composed facade, with a bound trusted actor:
 The initial `executeCaptureCommand` allowlist is exactly the implemented workflow:
 `start_statkeeper_session`, `record_statkeeper_occurrence`, `revise_statkeeper_occurrence`,
 `void_statkeeper_occurrence`, `set_statkeeper_possession`, `save_statkeeper_progress`,
-`replace_statkeeper_participation`, `submit_statkeeper_for_review`, and `replace_statkeeper_coverage`.
+`replace_statkeeper_participation`, `submit_statkeeper_for_review`, `replace_statkeeper_coverage`,
+and `verify_statkeeper_revision`.
 
 Reuse command/result types from the corresponding services, removing actor identity from delivery
 inputs and injecting it server-side. Retain the current Game-to-session binding check. Commands
@@ -272,7 +273,7 @@ foundation `record_statkeeper_ledger_occurrence` operation remains internal and 
 allowlist because it is not the authorized action-expansion boundary.
 
 The operator DTO may include operator notes and working occurrences, but not private competing-actor
-identity. Never use it for member evidence. Verification, publication,
+identity. Never use it for member evidence. Publication,
 post-publication working-revision commands, and abandonment are not added to the runtime facade
 until their own delivery slices implement and test the authoritative contracts.
 

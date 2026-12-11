@@ -1042,6 +1042,82 @@ describeWithDatabase('PostgreSQL Statkeeper occurrence capture and possession co
       didNotPlayRosterMembershipIds: dnp};
   }
 
+  function verifyCommand(version: number) {
+    return {...reviewCommand(version), type: 'verify_statkeeper_revision' as const, gameId: ids.game};
+  }
+
+  it('requires fresh coverage after a participation correction and persists a reproducible verification', async () => {
+    const review = createStatkeeperReviewService(new PostgresStatkeeperReviewStore(pool));
+    const captured = await service()(command(randomUUID()));
+    await review(reviewCommand(3));
+    await expect(review(verifyCommand(4))).rejects.toMatchObject({report: {violatedRule: 'statkeeper.coverage.not_reviewed'}});
+    await review(coverageCommand(4));
+    await createStatkeeperParticipationService(new PostgresStatkeeperParticipationStore(pool))(ids.game, participationCommand(5, [ids.membershipB]));
+    const before = await state();
+    await expect(review(verifyCommand(5))).rejects.toMatchObject({report: {violatedRule: 'statkeeper.ledger.stale_version', currentLedgerVersion: 6}});
+    await expect(review(verifyCommand(6))).rejects.toMatchObject({report: {violatedRule: 'statkeeper.coverage.stale'}});
+    expect(await state()).toEqual(before);
+
+    const lineId = randomUUID();
+    await pool.query(`insert into player_stat_lines (id, game_id, player_id, roster_membership_id, season_id, season_team_id, points, created_at, updated_at)
+      values ($1,$2,$3,$4,$5,$6,9,now(),now())`, [lineId, ids.game, ids.playerA, ids.membershipA, ids.season, ids.seasonTeamA]);
+    await review(coverageCommand(6, [{coverageGroupKey: 'scoring', status: 'partial',
+      gaps: [{reasonKey: 'missing_video', explanation: null, clockRange: null, mediaRange: null, period: null}]}]));
+    const verify = verifyCommand(7);
+    const accepted = await review(verify);
+    expect(accepted).toMatchObject({lifecycleStatus: 'verified', ledgerVersion: 8});
+    const result = await preview();
+    expect(result).toMatchObject({coverageStale: false, discrepancyAcceptanceRequired: true, lifecycleStatus: 'verified'});
+    expect(JSON.parse(result.canonicalLedgerJson).occurrences[0]).toMatchObject({verification_state: 'verified', disposition: 'active'});
+    expect((await pool.query('select * from statkeeper_revision_verifications')).rows).toMatchObject([{
+      command_id: verify.commandId, verified_by_account_id: ids.statkeeperAccount, verified_at: expect.any(Date),
+      ledger_basis_hash: result.ledgerBasisHash, projection_hash: result.projectionHash, projector_identity: result.projector_identity,
+      reconciliation: result.teams, warnings: result.warnings, line_expectations: [
+        {playerId: ids.playerA, lineId, version: 0}, {playerId: ids.playerB, lineId: null, version: null}]
+    }]);
+    expect((await pool.query('select points,version from player_stat_lines')).rows).toEqual([{points: 9, version: 0}]);
+    const voided = await createStatkeeperOccurrenceCorrectionService(new PostgresStatkeeperOccurrenceCorrectionStore(pool))(correctionCommand('void_statkeeper_occurrence', captured.occurrenceRevisionId, {expectedLedgerVersion: 8}));
+    const changed = await preview();
+    expect(changed).toMatchObject({lifecycleStatus: 'in_review', coverageStale: true});
+    expect(JSON.parse(changed.canonicalLedgerJson).occurrences[0]).toMatchObject({verification_state: 'recorded', disposition: 'void',
+      occurrence_revision_id: voided.occurrenceRevisionId});
+    // Re-verification attests the new void revision as well as a new active play.
+    await createStatkeeperOccurrenceRecordService(new PostgresStatkeeperOccurrenceStore(pool))({
+      ...command(randomUUID(), randomUUID()), expectedLedgerVersion: 9
+    });
+    await review(coverageCommand(10));
+    await review(verifyCommand(11));
+    const verifiedAgain = JSON.parse((await preview()).canonicalLedgerJson).occurrences;
+    expect(verifiedAgain).toEqual(expect.arrayContaining([
+      expect.objectContaining({verification_state: 'verified', disposition: 'void', occurrence_revision_id: voided.occurrenceRevisionId}),
+      expect.objectContaining({verification_state: 'verified', disposition: 'active'})]));
+    expect((await pool.query('select count(*)::int as total from statkeeper_verified_occurrences')).rows[0].total).toBe(3);
+
+    await pool.query('update league_statkeeper_assignments set revoked_at = now(), revoked_by_account_id = $1 where id = $2',
+      [ids.adminAccount, ids.statkeeperAssignment]);
+    expect(await review(verify)).toEqual({...accepted, receiptReused: true});
+    await expect(review({...verify, expectedLedgerVersion: 12})).rejects.toMatchObject({report: {violatedRule: 'command.idempotency'}});
+    await expect(review({...verify, gameId: randomUUID()})).rejects.toThrow();
+    await expect(review(verifyCommand(12))).rejects.toMatchObject({report: {violatedRule: 'authorization.statkeeper_or_league_admin_required'}});
+  });
+
+  it('rolls back verification, receipt and audit if occurrence attestations cannot be saved', async () => {
+    await service()(command(randomUUID()));
+    await reviewService()(reviewCommand(3));
+    await reviewService()(coverageCommand(4));
+    const before = await state();
+    const verification = verifyCommand(5);
+    await pool.query('alter table statkeeper_verified_occurrences add constraint test_attestation_failure check (false)');
+    try {
+      await expect(reviewService()(verification)).rejects.toMatchObject({code: '23514'});
+    } finally { await pool.query('alter table statkeeper_verified_occurrences drop constraint test_attestation_failure'); }
+    expect(await state()).toEqual(before);
+    expect((await pool.query('select command_id from statkeeper_revision_verifications')).rows).toEqual([]);
+    expect((await pool.query('select id from audit_records where action = $1', [verification.type])).rows).toEqual([]);
+    expect((await preview()).readyForVerification).toBe(true);
+    expect(await reviewService()(verification)).toMatchObject({receiptReused: false});
+  });
+
   it('preserves active credits, invalidates reviewed coverage and records private participation history', async () => {
     const replace = createStatkeeperParticipationService(new PostgresStatkeeperParticipationStore(pool));
     const captured = await service()(command(randomUUID()));

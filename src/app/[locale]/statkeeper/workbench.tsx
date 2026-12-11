@@ -67,6 +67,8 @@ function useCommands(data: StatkeeperWorkbench, setData: (data: StatkeeperWorkbe
             player: data.participants.find((p) => p.rosterMembershipId === conflict.rosterMembershipId)?.displayName ?? t('unknown'),
             time: formatWorkbenchTime(conflict.evidenceTimestampMs)
           }) : response.rule.startsWith('authorization') ? t('accessChanged')
+            : response.rule === 'statkeeper.coverage.stale' ? t('coverageStale')
+            : response.rule === 'statkeeper.coverage.not_reviewed' ? t('warning_coverage_not_reviewed')
             : response.rule.includes('stale') || response.rule.includes('preflight_changed') ? t('stale')
               : response.rule.includes('possession') ? t('possessionConflict') : t('rejected'));
         }
@@ -322,7 +324,7 @@ function ParticipationEditor({data, locked, dispatch}: {
 function Review({data, locale, locked, dispatch}: {data: StatkeeperWorkbench; locale: 'en' | 'fr'; locked: boolean; dispatch: (command: StatkeeperWorkbenchCommand) => void}) {
   const t = useTranslations('Statkeeper'), session = data.session!, profile = data.profile!;
   const [coverage, setCoverage] = useState<readonly StatkeeperCoverageDeclaration[]>(session.coverage);
-  return <section className="sk-panel"><h3>{t('review')}</h3><p>{t('previewOnly')}</p>
+  return <section className="sk-panel"><h3>{t('review')}</h3><p>{t(session.status === 'verified' ? 'verifiedRevision' : 'previewOnly')}</p>
     {session.status === 'capturing' ? <button disabled={locked} onClick={() => dispatch({type: 'submit_statkeeper_for_review', commandId: crypto.randomUUID(), captureSessionId: session.id, expectedLedgerVersion: session.ledgerVersion})}>{t('submitReview')}</button> : null}
     {session.preview.coverageStale ? <p role="alert">{t('coverageStale')}</p> : null}
     <fieldset disabled={locked || session.status !== 'in_review'}><legend>{t('coverage')}</legend>
@@ -340,5 +342,9 @@ function Review({data, locale, locked, dispatch}: {data: StatkeeperWorkbench; lo
     <p>{t('previewHelp')}</p>
     {session.preview.teams.map((team) => <p key={team.seasonTeamId}>{team.seasonTeamId === data.game.homeTeamId ? data.game.homeTeamName : data.game.awayTeamName}: {t('recordedPoints')} {team.recordedPoints} / {t('officialPoints')} {team.officialPoints}</p>)}
     <ul>{session.preview.warnings.map((w,i) => <li key={i}>{t(`warning_${w.code}`)}</li>)}</ul>
+    {session.status === 'in_review' &&
+      <button disabled={locked || !session.preview.readyForVerification || JSON.stringify(coverage) !== JSON.stringify(session.coverage)}
+        onClick={() => dispatch({type: 'verify_statkeeper_revision', commandId: crypto.randomUUID(),
+          captureSessionId: session.id, expectedLedgerVersion: session.ledgerVersion})}>{t('verifyRevision')}</button>}
   </section>;
 }

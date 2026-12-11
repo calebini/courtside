@@ -11,8 +11,10 @@ import type {ReviewStatkeeperCommand} from './review-statkeeper-session';
 import type {SaveStatkeeperProgressCommand, StatkeeperProgress} from './save-statkeeper-progress';
 import type {StartStatkeeperSessionCommand} from './start-statkeeper-session';
 
-type WithoutActor<T> = T extends unknown ? Omit<T, 'actorAccountId'> : never;
-export type StatkeeperWorkbenchCommand = WithoutActor<RecordStatkeeperOccurrenceCommand | CorrectStatkeeperOccurrenceCommand
+// The selected Game is bound separately by the verification action.
+type BrowserCommand<T> = T extends {type: 'verify_statkeeper_revision'} ? Omit<T, 'actorAccountId' | 'gameId'>
+  : T extends unknown ? Omit<T, 'actorAccountId'> : never;
+export type StatkeeperWorkbenchCommand = BrowserCommand<RecordStatkeeperOccurrenceCommand | CorrectStatkeeperOccurrenceCommand
   | ReplaceStatkeeperParticipationCommand | SetStatkeeperPossessionCommand | ReviewStatkeeperCommand | SaveStatkeeperProgressCommand | StartStatkeeperSessionCommand>;
 export interface WorkbenchOccurrence {
   occurrenceId: string; revisionId: string; revisionNumber: number; disposition: 'active' | 'void'; actionKey: string | null;
@@ -28,7 +30,7 @@ export interface StatkeeperWorkbench {
     id: string; status: string; ledgerVersion: number; progressVersion: number; progress: StatkeeperProgress; videoId: string;
     possession: readonly StatkeeperPossessionSequence[]; previousPossession: readonly StatkeeperPossessionSequence[] | null;
     occurrences: WorkbenchOccurrence[]; coverage: readonly StatkeeperCoverageDeclaration[];
-    preview: Pick<ReturnType<typeof projectStatkeeperRevision>, 'playerLines' | 'teams' | 'warnings' | 'coverageStale' | 'discrepancyAcceptanceRequired'>;
+    preview: Pick<ReturnType<typeof projectStatkeeperRevision>, 'playerLines' | 'teams' | 'warnings' | 'coverageStale' | 'readyForVerification' | 'discrepancyAcceptanceRequired'>;
   };
 }
 export type WorkbenchActionResponse = {status: 'accepted'; data: StatkeeperWorkbench | null; commandId: string}

@@ -21,7 +21,7 @@ export class PostgresStatkeeperReviewTransaction implements StatkeeperReviewTran
   async hasAuthority(leagueId: string, accountId: string) {
     return hasStatkeeperAccess(await loadStatkeeperAuthority(this.client, leagueId, accountId));
   }
-  async loadSession(captureSessionId: string): Promise<StatkeeperReviewSession | null> {
+  async loadSession(captureSessionId: string, verificationGameId?: string): Promise<StatkeeperReviewSession | null> {
     const row = (await this.client.query<{
       league_id: string; season_id: string; lifecycle_status: StatkeeperReviewSession['lifecycleStatus']; working_revision_id: string;
       game_id: string; profile_version_id: string; profile_content_hash: string; media_id: string;
@@ -39,7 +39,14 @@ export class PostgresStatkeeperReviewTransaction implements StatkeeperReviewTran
        join game_media media on media.id = session.media_id
        join games game on game.id = session.game_id
        where session.id = $1 ${this.readOnly ? '' : 'for update of session, head'}`, [captureSessionId])).rows[0];
-    if (!row) return null;
+    if (!row || (verificationGameId && row.game_id !== verificationGameId)) return null;
+    if (verificationGameId) {
+      // League score and manual line writers serialize on the Game. Read scores after acquiring it.
+      const game = (await this.client.query<{home_score: number; away_score: number}>(
+        'select home_score, away_score from games where id = $1 for share', [row.game_id])).rows[0]!;
+      row.home_score = game.home_score;
+      row.away_score = game.away_score;
+    }
     const profile = normalizeStatkeeperProfileDefinition(row.profile_definition);
     if (profile.contentHash !== row.stored_profile_hash || profile.contentHash !== row.profile_content_hash) {
       throw new Error('Capture Session Profile hash mismatch');
@@ -53,8 +60,11 @@ export class PostgresStatkeeperReviewTransaction implements StatkeeperReviewTran
       occurrence_id: string; occurrence_revision_id: string; revision_number: number; disposition: 'active' | 'void';
       verification_state: 'recorded' | 'verified'; canonical_payload: string; content_hash: string;
     }>(`select distinct on (occurrence_id) occurrence_id, occurrence_revision_id, revision_number,
-       disposition, verification_state, canonical_payload, content_hash
-       from statkeeper_occurrence_revisions where capture_session_id = $1
+       disposition, case when exists (
+         select 1 from statkeeper_verified_occurrences v where v.capture_session_id = r.capture_session_id
+           and v.occurrence_revision_id = r.occurrence_revision_id
+       ) then 'verified' else verification_state end as verification_state, canonical_payload, content_hash
+       from statkeeper_occurrence_revisions r where capture_session_id = $1
        order by occurrence_id, revision_number desc`, [captureSessionId])).rows.map((o) => ({
       occurrenceId: o.occurrence_id, occurrenceRevisionId: o.occurrence_revision_id, revisionNumber: o.revision_number,
       disposition: o.disposition, verificationState: o.verification_state, canonicalPayload: o.canonical_payload, contentHash: o.content_hash}));
@@ -65,8 +75,11 @@ export class PostgresStatkeeperReviewTransaction implements StatkeeperReviewTran
     [captureSessionId, row.working_revision_id])).rows[0];
     const coverage = (await this.client.query<{
       reviewed_ledger_version: string; declarations: StatkeeperCoverageDeclaration[]; content_hash: string;
-    }>(`select reviewed_ledger_version, declarations, content_hash from statkeeper_coverage_bases
-       where capture_session_id = $1 and working_revision_id = $2 order by reviewed_ledger_version desc limit 1`,
+    }>(`select coalesce(v.ledger_version, c.reviewed_ledger_version) as reviewed_ledger_version, c.declarations, c.content_hash
+       from statkeeper_coverage_bases c left join statkeeper_revision_verifications v
+         on v.capture_session_id = c.capture_session_id and v.reviewed_ledger_version = c.reviewed_ledger_version
+         and v.working_revision_id = c.working_revision_id
+       where c.capture_session_id = $1 and c.working_revision_id = $2 order by c.reviewed_ledger_version desc limit 1`,
     [captureSessionId, row.working_revision_id])).rows[0];
     const declarations = normalizeStatkeeperCoverage(coverage?.declarations ?? profile.coverageGroupKeys.map((coverageGroupKey) => ({
       coverageGroupKey, status: 'not_reviewed', gaps: []})), profile);
@@ -92,8 +105,8 @@ export class PostgresStatkeeperReviewTransaction implements StatkeeperReviewTran
     const changed = await this.client.query(`update statkeeper_event_ledger_heads set ledger_version = ledger_version + 1, updated_at = $3
       where capture_session_id = $1 and ledger_version = $2`, [command.captureSessionId, command.expectedLedgerVersion, acceptedAt]);
     if (changed.rowCount !== 1) throw new Error('Review ledger changed concurrently');
-    const updated = await this.client.query(`update statkeeper_capture_sessions set lifecycle_status = 'in_review', updated_at = $3
-      where id = $1 and lifecycle_status = $2`, [command.captureSessionId, session.lifecycleStatus, acceptedAt]);
+    const updated = await this.client.query(`update statkeeper_capture_sessions set lifecycle_status = $4, updated_at = $3
+      where id = $1 and lifecycle_status = $2`, [command.captureSessionId, session.lifecycleStatus, acceptedAt, result.lifecycleStatus]);
     if (updated.rowCount !== 1) throw new Error('Review session changed concurrently');
     if (declarations) {
       await this.client.query(`insert into statkeeper_coverage_bases
@@ -111,6 +124,23 @@ export class PostgresStatkeeperReviewTransaction implements StatkeeperReviewTran
         coverageReviewedLedgerVersion: session.basis.coverage.reviewedLedgerVersion}), JSON.stringify(result), acceptedAt]);
     await this.client.query(`insert into command_receipts (command_id, command_type, payload_hash, result, created_at)
       values ($1,$2,$3,$4::jsonb,$5)`, [command.commandId, command.type, input.payloadHash, JSON.stringify(result), acceptedAt]);
+    if (input.verification) {
+      const projection = input.verification;
+      const targets = await this.client.query(`select p.player_id as "playerId", l.id as "lineId", l.version
+        from statkeeper_event_ledger_participants p
+        left join player_stat_lines l on l.player_id = p.player_id and l.game_id = $2
+        where p.capture_session_id = $1 order by p.player_id`, [command.captureSessionId, session.basis.context.gameId]);
+      await this.client.query(`insert into statkeeper_revision_verifications
+        (command_id, capture_session_id, working_revision_id, ledger_version, reviewed_ledger_version,
+         verified_by_account_id, verified_at, ledger_basis_hash, projection_hash, projector_identity, reconciliation, warnings, line_expectations)
+        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13::jsonb)`,
+      [command.commandId, command.captureSessionId, session.basis.workingRevisionId, result.ledgerVersion, command.expectedLedgerVersion,
+        command.actorAccountId, acceptedAt, projection.ledgerBasisHash, projection.projectionHash, projection.projector_identity,
+        JSON.stringify(projection.teams), JSON.stringify(projection.warnings), JSON.stringify(targets.rows)]);
+      await this.client.query(`insert into statkeeper_verified_occurrences (capture_session_id, ledger_version, occurrence_revision_id)
+        select $1, $2, unnest($3::uuid[])`, [command.captureSessionId, result.ledgerVersion,
+        session.basis.occurrences.map((row) => row.occurrenceRevisionId)]);
+    }
   }
 }
 

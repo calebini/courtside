@@ -37,6 +37,8 @@ export async function executeStatkeeperAction(gameId: string, raw: StatkeeperWor
       await loadStatkeeperWorkbench(pool, account.id, gameId);
       if (raw.gameId !== gameId || !raw.confirmedProfileVersionId || !Array.isArray(raw.confirmedRosterMembershipIds)) throw new RuleViolation('statkeeper.session.preflight_changed', 'Confirm preflight');
       await createStatkeeperSessionStartService(new PostgresStatkeeperPreflightStore(pool))({...raw, actorAccountId: account.id});
+    } else if (raw.type === 'verify_statkeeper_revision') {
+      await createStatkeeperReviewService(new PostgresStatkeeperReviewStore(pool))({...raw, gameId, actorAccountId: account.id});
     } else if (raw.type === 'replace_statkeeper_participation') {
       // The service binds the selected Game under the session lock, including on receipt-only replay.
       await createStatkeeperParticipationService(new PostgresStatkeeperParticipationStore(pool))(
@@ -59,8 +61,8 @@ export async function executeStatkeeperAction(gameId: string, raw: StatkeeperWor
     if (error instanceof ParticipationInUse) return {status: 'rejected', rule: error.rule, participationConflict: error.conflict};
     if (error instanceof RuleViolation) return {status: 'rejected', rule: error.rule};
     if (error instanceof Error && 'report' in error) {
-      const report = error.report as {violatedRule?: string};
-      return {status: 'rejected', rule: report.violatedRule ?? 'statkeeper.command.invalid'};
+      const report = error.report as {violatedRule?: string; currentLedgerVersion?: number};
+      return {status: 'rejected', rule: report.violatedRule ?? 'statkeeper.command.invalid', currentLedgerVersion: report.currentLedgerVersion};
     }
     if (error instanceof TypeError) return {status: 'rejected', rule: 'statkeeper.command.invalid'};
     return {status: 'retryable'};

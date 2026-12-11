@@ -72,7 +72,7 @@ export async function loadStatkeeperWorkbench(pool: Pool, actorId: string, gameI
           selectedSeasonTeamId: progress.selected_season_team_id}, videoId: stored.basis.media.providerAssetId,
         possession: stored.basis.possession.sequences, previousPossession: previous ? normalizePossessionSequences(previous.sequences) : null,
         occurrences, coverage: stored.basis.coverage.declarations,
-        preview: {playerLines: preview.playerLines, teams: preview.teams, warnings: preview.warnings, coverageStale: preview.coverageStale, discrepancyAcceptanceRequired: preview.discrepancyAcceptanceRequired}};
+        preview: {readyForVerification: preview.readyForVerification, playerLines: preview.playerLines, teams: preview.teams, warnings: preview.warnings, coverageStale: preview.coverageStale, discrepancyAcceptanceRequired: preview.discrepancyAcceptanceRequired}};
     }
     await client.query('commit');
     return {game: {id: game.id, leagueId: game.leagueId, seasonName: game.seasonName, homeTeamId: game.homeTeamId, homeTeamName: game.homeTeamName,

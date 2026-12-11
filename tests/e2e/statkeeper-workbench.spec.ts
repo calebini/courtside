@@ -134,6 +134,10 @@ test.describe('Statkeeper functional workbench', () => {
     await page.getByLabel('Scoring', {exact:true}).selectOption('complete'); await page.getByLabel('Assists', {exact:true}).selectOption('complete');
     await page.getByRole('button', {name:'Save coverage'}).click(); await saved(page);
     await expect(page.getByText('Recorded points differ from the official score.').first()).toBeVisible();
+    await expect(page.getByRole('button', {name:'Verify revision'})).toBeEnabled();
+    await page.getByLabel('Assists', {exact:true}).selectOption('not_reviewed');
+    await expect(page.getByRole('button', {name:'Verify revision'})).toBeDisabled();
+    await page.getByLabel('Assists', {exact:true}).selectOption('complete');
     const scoringRow = page.getByRole('row').filter({has: page.getByRole('rowheader', {name:dnpName,exact:true})});
     await expect(scoringRow).toContainText('2');
     await page.getByText('Correct participation', {exact:true}).click();
@@ -147,6 +151,14 @@ test.describe('Statkeeper functional workbench', () => {
     await page.getByLabel('Avery Chen — N’a pas joué', {exact:true}).check();
     await page.getByRole('button', {name:'Enregistrer la participation'}).click();
     await expect(page.getByRole('button', {name:'Avery Chen',exact:true})).toHaveCount(0);
+    const verify = page.getByRole('button', {name:'Vérifier la révision'});
+    await expect(verify).toBeDisabled();
+    await expect(page.getByRole('alert').filter({hasText: 'La couverture est périmée'})).toBeVisible();
+    await page.getByRole('button', {name:'Enregistrer la couverture'}).click();
+    await verify.click();
+    await expect(page.getByText('Révision vérifiée. Les statistiques sont en attente de publication.')).toBeVisible();
+    await page.reload();
+    await expect(page.getByText('Révision vérifiée. Les statistiques sont en attente de publication.')).toBeVisible();
     await expect(page.getByRole('heading', {name:'Actions saisies'})).toBeVisible();
     await expect(page.getByRole('columnheader', {name:'PDS', exact:true})).toBeVisible();
     await expect(page.getByRole('button', {name:'Lecture', exact:true})).toBeEnabled();
