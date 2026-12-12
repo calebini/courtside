@@ -1,6 +1,16 @@
+import {readFile} from 'node:fs/promises';
 import type {Pool} from 'pg';
 import {afterAll, beforeAll, beforeEach, describe, expect, it} from 'vitest';
 
+import {PostgresStatkeeperPreflightStore} from '@/courtside/adapters/postgres/statkeeper-preflight-store';
+import {PostgresStatkeeperOccurrenceStore} from '@/courtside/adapters/postgres/statkeeper-occurrence-store';
+import {PostgresStatkeeperReviewStore} from '@/courtside/adapters/postgres/statkeeper-review-store';
+import {createStatkeeperProfileActivationService} from '@/courtside/services/activate-statkeeper-profile';
+import {createStatkeeperSessionStartService} from '@/courtside/services/start-statkeeper-session';
+import {createStatkeeperOccurrenceRecordService} from '@/courtside/services/record-statkeeper-occurrence';
+import {createStatkeeperReviewService} from '@/courtside/services/review-statkeeper-session';
+import {projectionBasis} from '../fixtures/statkeeper-projection';
+import {PostgresMemberStatisticsStore} from '@/courtside/adapters/postgres/member-statistics-store';
 import {createPostgresPool} from '@/courtside/adapters/postgres/pool';
 import {PostgresPlayerPointsStore} from '@/courtside/adapters/postgres/player-points-store';
 import {
@@ -157,6 +167,211 @@ describeWithDatabase('PostgreSQL points-first Player Stat Lines', () => {
       newId: nextId
     });
   }
+
+  it('migrates manual points and cleared lines in place, preserving history, reads and receipt replay', async () => {
+    const record = service();
+    const initial = {
+      type: 'record_player_points' as const, commandId: nextId(), actorAccountId: ids.admin, gameId: ids.game,
+      verificationStatus: 'confirmed' as const, reason: null,
+      entries: [{rosterMembershipId: ids.membershipA, points: 0}, {rosterMembershipId: ids.membershipB, points: 14}]
+    };
+    const accepted = await record(initial);
+    await record({...initial, commandId: nextId(), verificationStatus: 'provisional',
+      entries: [{rosterMembershipId: ids.membershipB, points: null}]});
+    const migration = await readFile(new URL('../../supabase/migrations/20261212120000_player_stat_values.sql', import.meta.url), 'utf8');
+    const client = await pool.connect();
+    try {
+      await client.query('begin');
+      // Reconstruct the points-only schema within this transaction, retaining the actual lines and audits.
+      await client.query(`
+        drop trigger player_stat_lines_value_set on player_stat_lines;
+        drop function enforce_player_stat_line_values();
+        drop table player_stat_values;
+        drop function enforce_player_stat_value_basis();
+        alter table player_stat_lines drop column source_kind, drop column publication_id,
+          drop constraint player_stat_lines_completeness_status_check,
+          add check (completeness_status = 'partial');
+        drop table statkeeper_publication_sources;
+        alter table statkeeper_capture_sessions drop constraint statkeeper_session_game_profile_unique`);
+      const before = (await client.query('select * from player_stat_lines order by id')).rows;
+      const audits = (await client.query('select * from audit_records order by id')).rows;
+      expect(audits).toHaveLength(3);
+      await client.query('savepoint before_migration');
+      await client.query(migration);
+      expect((await client.query('select * from player_stat_lines order by id')).rows).toEqual(
+        before.map((line) => ({...line, source_kind: 'manual_points', publication_id: null})));
+      expect((await client.query('select * from audit_records order by id')).rows).toEqual(audits);
+      expect((await client.query(`select
+        (select count(*) from player_stat_values) + (select count(*) from statkeeper_publication_sources)
+        + (select count(*) from statkeeper_capture_sessions) + (select count(*) from league_statkeeping_profile_versions)
+        as artifacts`)).rows[0].artifacts).toBe('0');
+      await client.query('rollback to before_migration');
+      expect((await client.query('select * from player_stat_lines order by id')).rows).toEqual(before);
+    } finally {
+      await client.query('rollback');
+      client.release();
+    }
+
+    expect(await record(initial)).toEqual({...accepted, receiptReused: true});
+    const season = (await new PostgresMemberStatisticsStore(pool).load(ids.admin, ids.season)).selectedSeason!;
+    expect(season.leaderboard).toMatchObject([{playerId: ids.playerA, confirmedTotalPoints: 0, confirmedRecordedPointsGames: 1}]);
+    expect(season.completedGames[0]!.awayPlayers).toMatchObject([{points: null, verificationStatus: 'provisional'}]);
+    const edit = await record({...initial, commandId: nextId(), entries: [{rosterMembershipId: ids.membershipB, points: 7}]});
+    expect(edit.lines).toMatchObject([{id: accepted.lines[1]!.id, points: 7, version: 2}]);
+  });
+
+  async function verifiedSession() {
+    const preflight = new PostgresStatkeeperPreflightStore(pool);
+    const definition = projectionBasis().profile.definition;
+    await createStatkeeperProfileActivationService(preflight)({
+      type: 'activate_statkeeper_profile', commandId: nextId(), actorAccountId: ids.admin,
+      leagueId: ids.league, expectedCurrentProfileVersionId: null,
+      definition: {...definition, captureActions: definition.captureActions.map((action) => ({
+        ...action, availability: 'either', participantSlots: action.participantSlots.map((slot) => ({...slot, teamRelationship: 'either'}))
+      }))}
+    });
+    const session = await createStatkeeperSessionStartService(preflight)({
+      type: 'start_statkeeper_session', commandId: nextId(), actorAccountId: ids.admin, gameId: ids.game,
+      youtubeMedia: {kind: 'provider_asset_id', value: 'values_test'}, didNotPlayRosterMembershipIds: [ids.membershipB]
+    });
+    const target = {actorAccountId: ids.admin, captureSessionId: session.captureSessionId};
+    await createStatkeeperOccurrenceRecordService(new PostgresStatkeeperOccurrenceStore(pool))({
+      ...target, type: 'record_statkeeper_occurrence', commandId: nextId(), expectedLedgerVersion: 1,
+      occurrenceId: nextId(), actionKey: 'made_two', evidenceTimestampMs: 12000, evidenceWindow: null,
+      period: {kind: 'regulation', ordinal: 1}, clock: {state: 'exact', remainingMs: 588000},
+      participantSelections: [{roleKey: 'shooter', playerId: ids.playerA}], operatorNote: null
+    });
+    const review = createStatkeeperReviewService(new PostgresStatkeeperReviewStore(pool));
+    await review({...target, type: 'submit_statkeeper_for_review', commandId: nextId(), expectedLedgerVersion: 2});
+    await review({...target, type: 'replace_statkeeper_coverage', commandId: nextId(), expectedLedgerVersion: 3,
+      declarations: definition.coverageGroups.map(({coverageGroupKey}) => ({coverageGroupKey, status: 'complete', gaps: []}))});
+    const result = await review({...target, type: 'verify_statkeeper_revision', commandId: nextId(),
+      gameId: ids.game, expectedLedgerVersion: 4});
+    return {...session, verifiedVersion: result.ledgerVersion};
+  }
+
+  it('stores the pinned profile values on the original line and protects the whole Game after ownership changes', async () => {
+    const record = service();
+    const command = {
+      type: 'record_player_points' as const, commandId: nextId(), actorAccountId: ids.admin, gameId: ids.game,
+      verificationStatus: 'confirmed' as const, reason: null, entries: [{rosterMembershipId: ids.membershipA, points: 2}]
+    };
+    const accepted = await record(command);
+    const lineId = accepted.lines[0]!.id;
+    const session = await verifiedSession();
+    const publicationId = nextId();
+    const client = await pool.connect();
+    try {
+      await client.query('begin');
+      await client.query(`insert into statkeeper_publication_sources
+        (publication_id, capture_session_id, game_id, profile_version_id, verified_ledger_version)
+        values ($1,$2,$3,$4,$5)`, [publicationId, session.captureSessionId, ids.game, session.profileVersionId, session.verifiedVersion]);
+      await client.query(`update player_stat_lines set source_kind = 'statkeeper', points = null,
+        publication_id = $2, version = version + 1 where id = $1`, [lineId, publicationId]);
+      await client.query(`insert into player_stat_values
+        (id, player_stat_line_id, publication_id, profile_version_id, stat_key, recorded_value, coverage_status)
+        values ($1,$3,$4,$5,'points',2,'partial'), ($2,$3,$4,$5,'assists',0,'complete')`,
+      [nextId(), nextId(), lineId, publicationId, session.profileVersionId]);
+      await client.query('commit');
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    } finally { client.release(); }
+
+    expect((await pool.query(`select l.id, l.points, l.version, v.stat_key, v.recorded_value, v.coverage_status
+      from player_stat_lines l join player_stat_values v on v.player_stat_line_id = l.id and v.publication_id = l.publication_id
+      order by v.stat_key`)).rows).toEqual([
+      {id: lineId, points: null, version: 1, stat_key: 'assists', recorded_value: '0', coverage_status: 'complete'},
+      {id: lineId, points: null, version: 1, stat_key: 'points', recorded_value: '2', coverage_status: 'partial'}
+    ]);
+    await expect(record(command)).resolves.toEqual({...accepted, receiptReused: true});
+    for (const rosterMembershipId of [ids.membershipA, ids.membershipB]) {
+      await expect(record({...command, commandId: nextId(), entries: [{rosterMembershipId, points: 5}]}))
+        .rejects.toMatchObject({report: {violatedRule: 'player_stat_line.statkeeper_controlled'}});
+    }
+    await expect(pool.query('delete from player_stat_values')).rejects.toThrow(/append-only/);
+    await expect(pool.query('update statkeeper_publication_sources set publication_id = $1', [nextId()])).rejects.toThrow(/append-only/);
+  });
+
+  it('enforces value shape, source, participation, profile and completeness at the database boundary', async () => {
+    const session = await verifiedSession();
+    const publicationId = nextId();
+    const lineId = nextId();
+    const client = await pool.connect();
+    async function insertLine(player: 'A' | 'B', completeness = 'partial') {
+      await client.query(`insert into player_stat_lines
+        (id, game_id, player_id, roster_membership_id, season_id, season_team_id, created_at, updated_at,
+         source_kind, publication_id, verification_status, completeness_status)
+        values ($1,$2,$3,$4,$5,$6,now(),now(),'statkeeper',$7,'confirmed',$8)`,
+      [lineId, ids.game, ids[`player${player}`], ids[`membership${player}`], ids.season, ids[`seasonTeam${player}`], publicationId, completeness]);
+    }
+    async function insertValue(key: string, value: number | null, coverage: string, profile = session.profileVersionId) {
+      await client.query(`insert into player_stat_values
+        (id, player_stat_line_id, publication_id, profile_version_id, stat_key, recorded_value, coverage_status)
+        values ($1,$2,$3,$4,$5,$6,$7)`, [nextId(), lineId, publicationId, profile, key, value, coverage]);
+    }
+    async function rejected(write: () => Promise<unknown>, code: string) {
+      await client.query('savepoint invalid_write');
+      await expect((async () => {
+        await write();
+        await client.query('set constraints all immediate');
+      })()).rejects.toMatchObject({code});
+      await client.query('rollback to invalid_write');
+    }
+    try {
+      await client.query('begin');
+      const source = `insert into statkeeper_publication_sources
+        (publication_id, capture_session_id, game_id, profile_version_id, verified_ledger_version)
+        values ($1,$2,$3,$4,$5)`;
+      const binding = [publicationId, session.captureSessionId, ids.game, session.profileVersionId];
+      await rejected(() => client.query(source, [...binding, session.verifiedVersion - 1]), '23503');
+      await rejected(() => client.query(source, [publicationId, session.captureSessionId, nextId(), session.profileVersionId, session.verifiedVersion]), '23503');
+      await client.query(source, [...binding, session.verifiedVersion]);
+      await rejected(() => insertLine('A'), 'P0001');
+      await client.query('savepoint complete_line');
+      await insertLine('A', 'complete');
+      await insertValue('points', 2, 'complete');
+      await insertValue('assists', 0, 'complete');
+      await client.query('set constraints all immediate');
+      await client.query('rollback to complete_line');
+      await rejected(async () => {
+        await insertLine('B', 'complete');
+        await insertValue('points', 0, 'complete');
+        await insertValue('assists', 0, 'complete');
+      }, 'P0001');
+      await rejected(async () => {
+        await insertLine('A', 'complete');
+        await insertValue('points', 2, 'partial');
+        await insertValue('assists', 0, 'complete');
+      }, 'P0001');
+      await insertLine('A');
+      await rejected(() => client.query('update player_stat_lines set points = 2, version = version + 1'), '23514');
+      await rejected(() => insertValue('other', 1, 'complete'), 'P0001');
+      await rejected(() => insertValue('points', 2, 'complete', nextId()), 'P0001');
+      await rejected(() => insertValue('points', -1, 'partial'), '23514');
+      await rejected(() => insertValue('points', Number.MAX_SAFE_INTEGER + 1, 'complete'), '23514');
+      await rejected(() => insertValue('points', null, 'complete'), '23514');
+      await rejected(() => insertValue('points', null, 'partial'), '23514');
+      await rejected(() => insertValue('points', 0, 'not_recorded'), '23514');
+      await insertValue('points', Number.MAX_SAFE_INTEGER, 'partial');
+      await rejected(() => insertValue('points', 0, 'partial'), '23505');
+      await insertValue('assists', null, 'not_recorded');
+      await client.query('set constraints all immediate');
+      expect((await client.query('select recorded_value from player_stat_values order by stat_key')).rows)
+        .toEqual([{recorded_value: null}, {recorded_value: String(Number.MAX_SAFE_INTEGER)}]);
+    } finally { await client.query('rollback'); client.release(); }
+
+    const access = await pool.query(`select relrowsecurity as rls, has_table_privilege('anon',oid,'SELECT,INSERT,UPDATE,DELETE') as anon,
+      has_table_privilege('authenticated',oid,'SELECT,INSERT,UPDATE,DELETE') as member
+      from pg_class where relname in ('player_stat_values','statkeeper_publication_sources')`);
+    expect(access.rows).toEqual(Array(2).fill({rls: true, anon: false, member: false}));
+    expect((await pool.query('select id from player_stat_lines')).rows).toEqual([]);
+    // Rolling back the source leaves a verified Game open to manual entry.
+    await expect(service()({
+      type: 'record_player_points', commandId: nextId(), actorAccountId: ids.admin, gameId: ids.game,
+      verificationStatus: 'confirmed', entries: [{rosterMembershipId: ids.membershipA, points: 2}], reason: null
+    })).resolves.toMatchObject({changedLineCount: 1});
+  });
 
   it('records zero separately from unknown, confirms partial lines, audits, and reuses a receipt', async () => {
     const recordPoints = service();

@@ -84,6 +84,15 @@ class PostgresPlayerPointsTransaction implements PlayerPointsTransaction {
     return result.rowCount === 1;
   }
 
+  async hasStatkeeperPublication(gameId: string) {
+    // Read after acquiring the Game lock so a concurrent publication is visible.
+    const result = await this.client.query(
+      'select 1 from statkeeper_publication_sources where game_id = $1 limit 1',
+      [gameId]
+    );
+    return result.rowCount === 1;
+  }
+
   async listEligibleMemberships(gameId: string): Promise<EligiblePlayerMembership[]> {
     const result = await this.client.query<{
       id: string;

@@ -97,6 +97,7 @@ export interface PlayerPointsTransaction {
   findCommandReceipt(commandId: string): Promise<StoredPlayerPointsReceipt | null>;
   findGameForUpdate(gameId: string): Promise<StoredPlayerPointsGame | null>;
   hasActiveLeagueAdministrator(leagueId: string, actorAccountId: string): Promise<boolean>;
+  hasStatkeeperPublication(gameId: string): Promise<boolean>;
   listEligibleMemberships(gameId: string): Promise<EligiblePlayerMembership[]>;
   listStatLinesForUpdate(gameId: string): Promise<StoredPlayerStatLine[]>;
   insertStatLine(input: {
@@ -286,6 +287,16 @@ export function createPlayerPointsService(
           currentStateOrCondition: game.status,
           violatedRule: 'player_stat_line.game_anchored',
           message: 'Player points require an anchored competitive Game'
+        });
+      }
+
+      if (await transaction.hasStatkeeperPublication(game.id)) {
+        throw reject(command, {
+          entityType: 'Game',
+          entityId: game.id,
+          currentStateOrCondition: 'Statkeeper publication exists',
+          violatedRule: 'player_stat_line.statkeeper_controlled',
+          message: 'Correct published statistics through Statkeeper'
         });
       }
 

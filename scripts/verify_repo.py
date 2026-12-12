@@ -68,6 +68,7 @@ REQUIRED_FILES = (
     "specs/decisions/0030-separate-statkeeper-and-league-ownership.md",
     "specs/decisions/0031-deliver-statkeeper-participation-corrections.md",
     "specs/decisions/0032-verify-statkeeper-revisions.md",
+    "specs/decisions/0033-persist-generic-player-stat-values.md",
     "specs/repo-standard.md",
     "docs/development.md",
     "docs/operations.md",
@@ -191,6 +192,7 @@ REQUIRED_FILES = (
     "supabase/migrations/20260905120000_statkeeper_review_coverage.sql",
     "supabase/migrations/20261208120000_statkeeper_participation_changes.sql",
     "supabase/migrations/20261211120000_statkeeper_revision_verifications.sql",
+    "supabase/migrations/20261212120000_player_stat_values.sql",
     "tests/unit/statkeeper-projection.test.ts",
     "tests/fixtures/statkeeper-projection.ts",
     "tests/fixtures/statkeeper-projection-canonical.json",
@@ -297,6 +299,7 @@ ACCEPTED_SPECS = (
     "specs/decisions/0030-separate-statkeeper-and-league-ownership.md",
     "specs/decisions/0031-deliver-statkeeper-participation-corrections.md",
     "specs/decisions/0032-verify-statkeeper-revisions.md",
+    "specs/decisions/0033-persist-generic-player-stat-values.md",
 )
 STATKEEPER_EXPERIENCE_SPEC = "specs/statkeeper-capture-experience.md"
 STATKEEPER_DELIVERY_SPEC = "specs/statkeeper-initial-delivery.md"
