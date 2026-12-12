@@ -190,8 +190,9 @@ describeWithDatabase('PostgreSQL points-first Player Stat Lines', () => {
         drop trigger player_stat_lines_value_set on player_stat_lines;
         drop function enforce_player_stat_line_values();
         drop table statkeeper_published_contributions;
+        drop view statkeeper_current_occurrences, statkeeper_published_occurrences;
         alter table statkeeper_capture_sessions drop column latest_publication_id, drop column latest_published_revision_id;
-        drop table statkeeper_publications;
+        drop table statkeeper_correction_discards, statkeeper_correction_revisions, statkeeper_publications;
         drop table player_stat_values;
         drop function enforce_player_stat_value_basis();
         alter table player_stat_lines drop column source_kind, drop column publication_id,

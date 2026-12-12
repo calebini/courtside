@@ -30,9 +30,9 @@ class Transaction implements ParticipationTransaction {
   }
   async findActiveAssignment(sessionId: string, dnp: readonly string[]) {
     return (await this.client.query<ParticipationConflict>(`with latest as (
-      select distinct on (occurrence_id) occurrence_id, occurrence_revision_id, disposition,
+      select occurrence_id, occurrence_revision_id, disposition,
         (canonical_payload::jsonb ->> 'evidence_timestamp_ms')::float8 as evidence_timestamp_ms
-      from statkeeper_occurrence_revisions where capture_session_id = $1 order by occurrence_id, revision_number desc)
+      from statkeeper_current_occurrences where capture_session_id = $1)
       select r.occurrence_id as "occurrenceId", r.evidence_timestamp_ms as "evidenceTimestampMs",
         a.roster_membership_id as "rosterMembershipId" from latest r
       join statkeeper_statistical_events e using (occurrence_revision_id)

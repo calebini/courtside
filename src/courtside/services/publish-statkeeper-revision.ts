@@ -28,16 +28,22 @@ export interface PublicationResult {
 }
 
 interface LineExpectation {playerId: string; lineId: string | null; version: number | null}
+export interface PreviousPublication {
+  publicationId: string;
+  lineExpectations: LineExpectation[];
+  appearedPlayerIds: string[];
+}
 export interface PublicationTarget extends LineExpectation {
   lineId: string;
   version: number;
   rosterMembershipId: string;
   seasonTeamId: string;
-  sourceKind: string;
+  sourceKind: 'manual_points' | 'statkeeper';
   publicationId: string | null;
   points: number | null;
   completeness: string;
   verification: string;
+  values: {id: string; statKey: string; recordedValue: number | null; coverageStatus: string}[];
 }
 export interface Verification {
   ledgerBasisHash: string;
@@ -47,6 +53,7 @@ export interface Verification {
 }
 export interface VerifiedPublicationBasis {
   session: StatkeeperReviewSession;
+  previousPublicationId: string | null;
   command: PublishStatkeeperCommand;
   projection: ReturnType<typeof projectStatkeeperRevision>;
   result: PublicationResult;
@@ -57,7 +64,9 @@ export interface PublicationTransaction {
   lockSession(id: string, gameId: string): Promise<{leagueId: string; lifecycleStatus: string; ledgerVersion: number} | null>;
   findReceipt(id: string): Promise<{commandType: string; payloadHash: string; result: PublicationResult} | null>;
   hasAuthority(leagueId: string, accountId: string): Promise<boolean>;
-  loadLockedBasis(command: PublishStatkeeperCommand): Promise<{session: StatkeeperReviewSession; verification: Verification}>;
+  loadLockedBasis(command: PublishStatkeeperCommand): Promise<{
+    session: StatkeeperReviewSession; verification: Verification; previous: PreviousPublication | null;
+  }>;
   lockPublicationTargets(gameId: string): Promise<PublicationTarget[]>;
   saveSnapshot(basis: VerifiedPublicationBasis): Promise<void>;
   applyVerifiedProjection(basis: VerifiedPublicationBasis, targets: PublicationTarget[]): Promise<
@@ -99,7 +108,24 @@ function normalize(raw: PublishStatkeeperCommand): PublishStatkeeperCommand {
     acceptDiscrepancy: raw.acceptDiscrepancy, reason: raw.reason?.normalize('NFC').trim() || null};
 }
 
-function validateTargets(session: StatkeeperReviewSession, expectations: LineExpectation[], targets: PublicationTarget[]) {
+// A correction can retain a manual line only when the previous publication left its
+// unknown DNP history untouched. Every Statkeeper line advanced once at that publication.
+function matchesPublication(previous: PreviousPublication | null, playerId: string, line?: PublicationTarget) {
+  if (!previous) return !line || (line.sourceKind === 'manual_points' && line.publicationId === null);
+  const before = previous.lineExpectations.find(target => target.playerId === playerId);
+  const appeared = previous.appearedPlayerIds.includes(playerId);
+  if (!before || (before.lineId !== null && before.lineId !== line?.lineId)) return false;
+  if (!appeared && before.lineId === null) return !line;
+  if (!line) return false;
+  if (line.sourceKind === 'manual_points') {
+    return !appeared && line.points === null && line.publicationId === null && line.version === before.version;
+  }
+  return line.sourceKind === 'statkeeper' && line.publicationId === previous.publicationId
+    && line.version === (before.version ?? -1) + 1 && (line.values.length > 0) === appeared;
+}
+
+function validateTargets(session: StatkeeperReviewSession, expectations: LineExpectation[], targets: PublicationTarget[],
+  previous: PreviousPublication | null) {
   const byPlayer = new Map(targets.map(line => [line.playerId, line]));
   const expected = new Map(expectations.map(line => [line.playerId, line]));
   const participants = session.basis.context.participants;
@@ -109,8 +135,8 @@ function validateTargets(session: StatkeeperReviewSession, expectations: LineExp
   for (const player of participants) {
     const saved = expected.get(player.playerId), line = byPlayer.get(player.playerId);
     if (!saved || saved.lineId !== (line?.lineId ?? null) || saved.version !== (line?.version ?? null)
-      || (line && (line.sourceKind !== 'manual_points' || line.publicationId !== null
-        || line.rosterMembershipId !== player.rosterMembershipId || line.seasonTeamId !== player.seasonTeamId))) {
+      || !matchesPublication(previous, player.playerId, line)
+      || (line && (line.rosterMembershipId !== player.rosterMembershipId || line.seasonTeamId !== player.seasonTeamId))) {
       throw new RuleViolation('statkeeper.publication.stale_lines', 'Verify again after resolving changed player statistics');
     }
     if (player.participationStatus === 'did_not_play' && line?.points != null) {
@@ -147,7 +173,7 @@ export function createStatkeeperPublicationService(store: PublicationStore) {
         if (head.lifecycleStatus !== 'verified') {
           throw new RuleViolation('statkeeper.publication.state', 'Verify the revision before publishing');
         }
-        const {session, verification} = await tx.loadLockedBasis(command);
+        const {session, verification, previous} = await tx.loadLockedBasis(command);
         const projection = projectStatkeeperRevision(session.basis);
         if (!projection.readyForVerification || projection.coverageStale
           || session.basis.occurrences.some(o => o.verificationState !== 'verified')
@@ -162,11 +188,12 @@ export function createStatkeeperPublicationService(store: PublicationStore) {
           throw new RuleViolation('statkeeper.publication.discrepancy', 'Accept the scoring discrepancy and explain it');
         }
         const targets = await tx.lockPublicationTargets(command.gameId);
-        validateTargets(session, verification.lineExpectations, targets);
+        validateTargets(session, verification.lineExpectations, targets, previous);
         const result: PublicationResult = {publicationId: randomUUID(), captureSessionId: command.captureSessionId,
           ledgerVersion: head.ledgerVersion + 1, lifecycleStatus: 'published', discrepancyAccepted,
           reason: discrepancyAccepted ? command.reason! : null, receiptReused: false};
-        const basis = {command, session, projection, result, publishedAt: new Date()};
+        const basis = {command, session, projection, result, previousPublicationId: previous?.publicationId ?? null,
+          publishedAt: new Date()};
         await tx.saveSnapshot(basis);
         await tx.applyVerifiedProjection(basis, targets);
         await tx.complete(basis, payloadHash);

@@ -59,19 +59,18 @@ export class PostgresStatkeeperReviewTransaction implements StatkeeperReviewTran
     const occurrences = (await this.client.query<{
       occurrence_id: string; occurrence_revision_id: string; revision_number: number; disposition: 'active' | 'void';
       verification_state: 'recorded' | 'verified'; canonical_payload: string; content_hash: string;
-    }>(`select distinct on (occurrence_id) occurrence_id, occurrence_revision_id, revision_number,
+    }>(`select occurrence_id, occurrence_revision_id, revision_number,
        disposition, case when exists (
          select 1 from statkeeper_verified_occurrences v where v.capture_session_id = r.capture_session_id
            and v.occurrence_revision_id = r.occurrence_revision_id
        ) then 'verified' else verification_state end as verification_state, canonical_payload, content_hash
-       from statkeeper_occurrence_revisions r where capture_session_id = $1
-       order by occurrence_id, revision_number desc`, [captureSessionId])).rows.map((o) => ({
+       from statkeeper_current_occurrences r where capture_session_id = $1 order by occurrence_id`, [captureSessionId])).rows.map((o) => ({
       occurrenceId: o.occurrence_id, occurrenceRevisionId: o.occurrence_revision_id, revisionNumber: o.revision_number,
       disposition: o.disposition, verificationState: o.verification_state, canonicalPayload: o.canonical_payload, contentHash: o.content_hash}));
     const possession = (await this.client.query<{
       id: string; previous_basis_id: string | null; ledger_version: string; operation: string; sequences: unknown;
     }>(`select id, previous_basis_id, ledger_version, operation, sequences from statkeeper_possession_bases
-       where capture_session_id = $1 and working_revision_id = $2 order by ledger_version desc limit 1`,
+       where capture_session_id = $1 and id = statkeeper_possession_basis_id($1, $2)`,
     [captureSessionId, row.working_revision_id])).rows[0];
     const coverage = (await this.client.query<{
       reviewed_ledger_version: string; declarations: StatkeeperCoverageDeclaration[]; content_hash: string;
@@ -79,7 +78,11 @@ export class PostgresStatkeeperReviewTransaction implements StatkeeperReviewTran
        from statkeeper_coverage_bases c left join statkeeper_revision_verifications v
          on v.capture_session_id = c.capture_session_id and v.reviewed_ledger_version = c.reviewed_ledger_version
          and v.working_revision_id = c.working_revision_id
-       where c.capture_session_id = $1 and c.working_revision_id = $2 order by c.reviewed_ledger_version desc limit 1`,
+       where c.capture_session_id = $1 and (c.working_revision_id = $2 or v.ledger_version = (
+         select p.verified_ledger_version from statkeeper_correction_revisions r
+         join statkeeper_publication_sources p on p.publication_id = r.base_publication_id
+         where r.capture_session_id = $1 and r.working_revision_id = $2))
+       order by c.reviewed_ledger_version desc limit 1`,
     [captureSessionId, row.working_revision_id])).rows[0];
     const declarations = normalizeStatkeeperCoverage(coverage?.declarations ?? profile.coverageGroupKeys.map((coverageGroupKey) => ({
       coverageGroupKey, status: 'not_reviewed', gaps: []})), profile);

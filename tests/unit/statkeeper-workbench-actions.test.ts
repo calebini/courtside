@@ -3,7 +3,7 @@ import {RuleViolation} from '@/courtside/core/errors';
 import {executeStatkeeperAction} from '@/app/[locale]/statkeeper/actions';
 import type {StatkeeperWorkbenchCommand} from '@/courtside/services/statkeeper-workbench';
 
-const mocks = vi.hoisted(() => ({actor: vi.fn(), load: vi.fn(), save: vi.fn(), publish: vi.fn(), invalidate: vi.fn()}));
+const mocks = vi.hoisted(() => ({actor: vi.fn(), load: vi.fn(), save: vi.fn(), publish: vi.fn(), correct: vi.fn(), invalidate: vi.fn()}));
 vi.mock('next/cache', () => ({revalidatePath: mocks.invalidate}));
 vi.mock('@/courtside/services/publish-statkeeper-revision', async importOriginal => ({
   ...await importOriginal<typeof import('@/courtside/services/publish-statkeeper-revision')>(),
@@ -12,6 +12,7 @@ vi.mock('@/courtside/services/publish-statkeeper-revision', async importOriginal
 vi.mock('@/app/[locale]/statkeeper/session', () => ({statkeeperActor: mocks.actor}));
 vi.mock('@/courtside/adapters/postgres/statkeeper-workbench-store', () => ({loadStatkeeperWorkbench: mocks.load}));
 vi.mock('@/courtside/services/save-statkeeper-progress', () => ({createStatkeeperProgressService: () => mocks.save}));
+vi.mock('@/courtside/services/manage-statkeeper-correction', () => ({createManageStatkeeperCorrectionService: () => mocks.correct}));
 
 const id = (n: number) => `ed000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const command: StatkeeperWorkbenchCommand = {type:'save_statkeeper_progress',commandId:id(1),captureSessionId:id(2),expectedProgressVersion:0,
@@ -45,6 +46,37 @@ describe('Statkeeper browser command boundary', () => {
     mocks.load.mockResolvedValueOnce({session:{id:id(2)}}).mockRejectedValueOnce(new Error('Read disconnected'));
     expect(await executeStatkeeperAction(id(4),command)).toEqual({status:'accepted',commandId:id(1),data:null});
     expect(mocks.save).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['begin_statkeeper_correction', 'discard_statkeeper_correction'] as const)(
+    'binds %s to the trusted actor and selected game and refreshes only with current access', async (type) => {
+      const request = {type, commandId: id(1), captureSessionId: id(2), expectedLedgerVersion: 8,
+        expectedPublicationId: id(5), reason: 'Wrong scorer'};
+      mocks.actor.mockResolvedValueOnce({pool: {}, account: null});
+      expect(await executeStatkeeperAction(id(4), request)).toMatchObject({status: 'rejected'});
+      expect(mocks.correct).not.toHaveBeenCalled();
+
+      const forged = {...request, actorAccountId: id(98), gameId: id(99)};
+      mocks.correct.mockRejectedValueOnce(new TypeError('Lost acknowledgement'))
+        .mockResolvedValueOnce({publicationId: id(5), receiptReused: true});
+      expect(await executeStatkeeperAction(id(4), forged)).toEqual({status: 'retryable', commandId: id(1)});
+      expect(mocks.load).not.toHaveBeenCalled();
+      mocks.load.mockRejectedValueOnce(new RuleViolation('authorization.statkeeper_or_league_admin_required', 'Revoked'));
+      expect(await executeStatkeeperAction(id(4), forged)).toEqual({status: 'accepted', commandId: id(1), data: null});
+      expect(mocks.correct).toHaveBeenCalledTimes(2);
+      for (const [command] of mocks.correct.mock.calls) expect(command).toEqual({...request, actorAccountId: id(3), gameId: id(4)});
+      expect(mocks.load).toHaveBeenCalledWith({}, id(3), id(4));
+      expect(mocks.publish).not.toHaveBeenCalled();
+      expect(mocks.invalidate).not.toHaveBeenCalled();
+    });
+
+  it('rejects a stale published basis before returning any workbench data', async () => {
+    mocks.correct.mockRejectedValueOnce(new RuleViolation('statkeeper.correction.stale_publication', 'Stale publication'));
+    expect(await executeStatkeeperAction(id(4), {type: 'begin_statkeeper_correction', commandId: id(1),
+      captureSessionId: id(2), expectedLedgerVersion: 9, expectedPublicationId: id(5)}))
+      .toEqual({status: 'rejected', rule: 'statkeeper.correction.stale_publication'});
+    expect(mocks.load).not.toHaveBeenCalled();
+    expect(mocks.invalidate).not.toHaveBeenCalled();
   });
 
   it('keeps publication pending across read and cache failures, then replays with only an acknowledgement after revocation', async () => {

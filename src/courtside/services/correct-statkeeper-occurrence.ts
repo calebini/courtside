@@ -49,6 +49,8 @@ export interface CorrectStatkeeperOccurrenceResult {
 }
 
 export interface StoredCorrectionOccurrence {
+  readonly lastRevisionNumber: number;
+  readonly publishedEvidence: boolean;
   readonly record: StatkeeperOccurrenceLedgerRecord;
   readonly captureActionKey: string;
   readonly captureInputHash: string;
@@ -220,11 +222,14 @@ export function createStatkeeperOccurrenceCorrectionService(
         if (current.record.occurrenceRevisionId !== command.expectedOccurrenceRevisionId) {
           throw new RuleViolation('statkeeper.occurrence.stale_revision', 'Game Occurrence changed; reload its current revision');
         }
-        if (current.record.revisionNumber === Number.MAX_SAFE_INTEGER || session.ledger.ledgerVersion === Number.MAX_SAFE_INTEGER) {
-          throw new RuleViolation('statkeeper.occurrence.revision', 'Occurrence or ledger version cannot exceed the safe integer limit');
+        if (current.lastRevisionNumber >= 2147483647 || session.ledger.ledgerVersion === Number.MAX_SAFE_INTEGER) {
+          throw new RuleViolation('statkeeper.occurrence.revision', 'Occurrence or ledger version limit reached');
         }
         if (command.type === 'void_statkeeper_occurrence' && current.record.disposition === 'void') {
           throw new RuleViolation('statkeeper.occurrence.no_change', 'The current occurrence revision is already void');
+        }
+        if (command.type === 'void_statkeeper_occurrence' && current.publishedEvidence && !command.reason) {
+          throw new RuleViolation('statkeeper.occurrence.void_reason', 'A reason is required to void published evidence');
         }
         if (replacement && current.record.disposition === 'active'
           && statkeeperCanonicalHash(statkeeperCaptureInputValue(replacement)) === current.captureInputHash) {
@@ -256,7 +261,9 @@ export function createStatkeeperOccurrenceCorrectionService(
         }
         const baseOpen = baseSequences.find((sequence) => sequence.endMediaOffsetMs === null);
         const acceptedAt = now();
-        const nextRevision = current.record.revisionNumber + 1;
+        // Discarded revisions keep their deterministic IDs. Extend the visible predecessor
+        // using the next unused number across the full immutable history.
+        const nextRevision = current.lastRevisionNumber + 1;
         let record: StatkeeperOccurrenceLedgerRecord;
         let captureActionKey: string;
         let captureInputHash: string;
@@ -288,7 +295,7 @@ export function createStatkeeperOccurrenceCorrectionService(
           } else if (removesAutomaticEffect) possessionSequences = baseSequences;
         } else {
           record = buildStatkeeperVoidRevision({context: session.ledger, actorAccountId: command.actorAccountId,
-            current: current.record, revisionNumber: nextRevision, reason: command.reason ?? null});
+            current: current.record, revisionNumber: nextRevision, lastRevisionNumber: current.lastRevisionNumber, reason: command.reason ?? null});
           captureActionKey = current.captureActionKey;
           captureInputHash = current.captureInputHash;
           const currentPayload = JSON.parse(current.record.canonicalPayload) as {evidence_timestamp_ms: number};

@@ -60,8 +60,7 @@ class PostgresStatkeeperOccurrenceCorrectionTransaction implements StatkeeperOcc
       id: string; previous_basis_id: string | null; ledger_version: string;
       operation: StoredCorrectionSession['possessionBasisOperation']; sequences: unknown;
     }>(`select id, previous_basis_id, ledger_version, operation, sequences
-          from statkeeper_possession_bases where capture_session_id = $1 and working_revision_id = $2
-         order by ledger_version desc limit 1`, [captureSessionId, row.working_revision_id]);
+          from statkeeper_possession_bases where capture_session_id = $1 and id = statkeeper_possession_basis_id($1, $2)`, [captureSessionId, row.working_revision_id]);
     const basis = basisResult.rows[0];
     const loaded = await loadPossessionBasis(this.client, captureSessionId, row.working_revision_id);
     const open = loaded.sequences.find((sequence) => sequence.endMediaOffsetMs === null);
@@ -93,29 +92,22 @@ class PostgresStatkeeperOccurrenceCorrectionTransaction implements StatkeeperOcc
       occurrence_revision_id: string; revision_number: number; previous_occurrence_revision_id: string | null;
       content_hash: string; canonical_payload: string; disposition: 'active' | 'void';
       capture_action_key: string; capture_input_hash: string; accepted_ledger_version: string;
-      initial_accepted_ledger_version: string; event_ids: string[];
-    }>(`select occurrence.occurrence_revision_id, occurrence.revision_number,
-              occurrence.previous_occurrence_revision_id, occurrence.content_hash,
-              occurrence.canonical_payload, occurrence.disposition, occurrence.capture_action_key,
-              occurrence.capture_input_hash, occurrence.accepted_ledger_version,
-              (select min(initial.accepted_ledger_version)
-                 from statkeeper_occurrence_revisions initial
-                where initial.capture_session_id = occurrence.capture_session_id
-                  and initial.occurrence_id = occurrence.occurrence_id) as initial_accepted_ledger_version,
-              coalesce(array_agg(event.id order by event.emission_ordinal)
-                filter (where event.id is not null), array[]::uuid[]) as event_ids
-         from statkeeper_occurrence_revisions occurrence
-         left join statkeeper_statistical_events event on event.occurrence_revision_id = occurrence.occurrence_revision_id
-        where occurrence.capture_session_id = $1 and occurrence.occurrence_id = $2
-          and occurrence.revision_number = (select max(latest.revision_number)
-            from statkeeper_occurrence_revisions latest
-            where latest.capture_session_id = occurrence.capture_session_id and latest.occurrence_id = occurrence.occurrence_id)
-        group by occurrence.occurrence_revision_id`, [captureSessionId, occurrenceId]);
+      initial_accepted_ledger_version: string; last_revision_number: number; published_evidence: boolean;
+    }>(`select r.occurrence_revision_id, r.revision_number, r.previous_occurrence_revision_id, r.content_hash,
+              r.canonical_payload, r.disposition, r.capture_action_key, r.capture_input_hash, r.accepted_ledger_version,
+              r.published_evidence, history.initial_accepted_ledger_version, history.last_revision_number
+         from statkeeper_current_occurrences r
+         cross join lateral (
+           select min(accepted_ledger_version) as initial_accepted_ledger_version, max(revision_number) as last_revision_number
+           from statkeeper_occurrence_revisions where capture_session_id = r.capture_session_id and occurrence_id = r.occurrence_id
+         ) history
+        where r.capture_session_id = $1 and r.occurrence_id = $2`, [captureSessionId, occurrenceId]);
     const row = result.rows[0];
     return row ? {record: {occurrenceId, occurrenceRevisionId: row.occurrence_revision_id,
       revisionNumber: row.revision_number, previousOccurrenceRevisionId: row.previous_occurrence_revision_id,
       disposition: row.disposition, contentHash: row.content_hash, canonicalPayload: row.canonical_payload, events: []},
       captureActionKey: row.capture_action_key, captureInputHash: row.capture_input_hash,
+      publishedEvidence: row.published_evidence, lastRevisionNumber: row.last_revision_number,
       acceptedLedgerVersion: Number(row.accepted_ledger_version),
       initialAcceptedLedgerVersion: Number(row.initial_accepted_ledger_version)} : null;
   }
@@ -130,13 +122,8 @@ class PostgresStatkeeperOccurrenceCorrectionTransaction implements StatkeeperOcc
 
   async hasLaterCurrentOccurrence(captureSessionId: string, occurrenceId: string, acceptedLedgerVersion: number) {
     const result = await this.client.query<{exists: boolean}>(`select exists (
-      select 1 from (
-        select distinct on (candidate.occurrence_id) candidate.occurrence_id, candidate.accepted_ledger_version
-          from statkeeper_occurrence_revisions candidate
-         where candidate.capture_session_id = $1
-         order by candidate.occurrence_id, candidate.revision_number desc
-      ) current_occurrence
-      where current_occurrence.occurrence_id <> $2 and current_occurrence.accepted_ledger_version > $3
+      select 1 from statkeeper_current_occurrences
+       where capture_session_id = $1 and occurrence_id <> $2 and accepted_ledger_version > $3
     ) as exists`, [captureSessionId, occurrenceId, acceptedLedgerVersion]);
     return result.rows[0]!.exists;
   }

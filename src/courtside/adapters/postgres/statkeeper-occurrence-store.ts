@@ -154,6 +154,7 @@ class PostgresStatkeeperOccurrenceTransaction implements StatkeeperOccurrenceTra
   async findOccurrence(captureSessionId: string, occurrenceId: string) {
     const result = await this.client.query<{
       occurrence_id: string;
+      discarded: boolean;
       occurrence_revision_id: string;
       revision_number: number;
       content_hash: string;
@@ -167,6 +168,7 @@ class PostgresStatkeeperOccurrenceTransaction implements StatkeeperOccurrenceTra
       automatic_start_media_offset_ms: string | null;
     }>(
       `select occurrence.occurrence_id,
+              current_play.revision_number is null as discarded,
               occurrence.occurrence_revision_id,
               occurrence.revision_number,
               occurrence.content_hash,
@@ -183,6 +185,9 @@ class PostgresStatkeeperOccurrenceTransaction implements StatkeeperOccurrenceTra
               automatic.sequence->>'possessingSeasonTeamId' as automatic_possessing_season_team_id,
               automatic.sequence->>'startMediaOffsetMs' as automatic_start_media_offset_ms
          from statkeeper_occurrence_revisions occurrence
+         left join statkeeper_current_occurrences current_play
+           on current_play.capture_session_id = occurrence.capture_session_id
+          and current_play.occurrence_id = occurrence.occurrence_id
          left join statkeeper_statistical_events event
            on event.occurrence_revision_id = occurrence.occurrence_revision_id
          left join lateral (
@@ -197,13 +202,11 @@ class PostgresStatkeeperOccurrenceTransaction implements StatkeeperOccurrenceTra
          ) automatic on true
         where occurrence.capture_session_id = $1
           and occurrence.occurrence_id = $2
-          and occurrence.revision_number = (
-            select max(latest.revision_number) from statkeeper_occurrence_revisions latest
-             where latest.capture_session_id = occurrence.capture_session_id
-               and latest.occurrence_id = occurrence.occurrence_id
-          )
+          -- Reserve the original identity even when its only draft was discarded.
+          and occurrence.revision_number = coalesce(current_play.revision_number, 1)
           and occurrence.capture_action_key is not null
-        group by occurrence.occurrence_id,
+        group by current_play.revision_number,
+                 occurrence.occurrence_id,
                  occurrence.occurrence_revision_id,
                  occurrence.revision_number,
                  occurrence.content_hash,
@@ -218,7 +221,7 @@ class PostgresStatkeeperOccurrenceTransaction implements StatkeeperOccurrenceTra
     const row = result.rows[0];
     return row
       ? {
-          occurrenceId: row.occurrence_id,
+          occurrenceId: row.occurrence_id, discarded: row.discarded,
           occurrenceRevisionId: row.occurrence_revision_id,
           revisionNumber: row.revision_number,
           contentHash: row.content_hash,

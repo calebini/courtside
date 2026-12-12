@@ -3,7 +3,7 @@ import type {Pool, PoolClient} from 'pg';
 import {loadStatkeeperAuthority} from './statkeeper-authority';
 import {hasStatkeeperAccess} from '@/courtside/core/statkeeper-authority';
 import {RuleViolation} from '@/courtside/core/errors';
-import type {PublicationResult, PublicationStore, PublicationTarget, PublicationTransaction,
+import type {PreviousPublication, PublicationResult, PublicationStore, PublicationTarget, PublicationTransaction,
   PublishStatkeeperCommand, Verification, VerifiedPublicationBasis} from '@/courtside/services/publish-statkeeper-revision';
 import {PostgresStatkeeperReviewTransaction} from './statkeeper-review-store';
 
@@ -33,10 +33,11 @@ class Publication implements PublicationTransaction {
 
   async loadLockedBasis(command: PublishStatkeeperCommand) {
     const {gameId, captureSessionId, expectedLedgerVersion} = command;
-    const game = await this.client.query(`select g.id from games g join statkeeper_capture_sessions s on s.game_id = g.id
+    const game = await this.client.query<{latest_publication_id: string | null}>(
+      `select s.latest_publication_id from games g join statkeeper_capture_sessions s on s.game_id = g.id
       where g.id = $1 and s.id = $2 and g.status in ('final','forfeit') and g.competition_eligibility_at = s.eligibility_at
       and g.season_id = s.season_id and g.home_season_team_id = s.home_season_team_id
-      and g.away_season_team_id = s.away_season_team_id and s.latest_publication_id is null for update of g`,
+      and g.away_season_team_id = s.away_season_team_id for update of g`,
     [gameId, captureSessionId]);
     if (!game.rowCount) throw new RuleViolation('statkeeper.publication.stale_game', 'Completed game context changed');
     const session = await this.review.loadSession(captureSessionId);
@@ -57,30 +58,61 @@ class Publication implements PublicationTransaction {
        from statkeeper_revision_verifications where capture_session_id = $1 and ledger_version = $2 and working_revision_id = $3`,
       [captureSessionId, expectedLedgerVersion, session.basis.workingRevisionId])).rows[0];
     if (!verification) throw new RuleViolation('statkeeper.publication.stale_basis', 'Missing current verification');
-    return {session, verification};
+    const previous = await this.previousPublication(command, session.basis.workingRevisionId, game.rows[0]!.latest_publication_id);
+    return {session, verification, previous};
+  }
+
+  private async previousPublication(command: PublishStatkeeperCommand, revisionId: string, latest: string | null) {
+    // The session and Game are locked. Follow the verified publication chain, never a
+    // client-supplied predecessor or an arbitrary older snapshot for this Game.
+    const source = (await this.client.query<{publication_id: string}>(
+      'select publication_id from statkeeper_publication_sources where game_id = $1 order by verified_ledger_version desc limit 1',
+      [command.gameId])).rows[0];
+    if ((source?.publication_id ?? null) !== latest) {
+      throw new RuleViolation('statkeeper.publication.stale_lines', 'The Game publication changed');
+    }
+    if (!latest) return null;
+    const previous = (await this.client.query<PreviousPublication>(
+      `select p.publication_id as "publicationId", v.line_expectations as "lineExpectations",
+         array(select line->>'player_id' from jsonb_array_elements(p.canonical_projection::jsonb->'player_lines') line)
+           as "appearedPlayerIds"
+       from statkeeper_publications p
+       join statkeeper_publication_sources s on s.publication_id = p.publication_id
+       join statkeeper_revision_verifications v on v.capture_session_id = s.capture_session_id
+         and v.ledger_version = s.verified_ledger_version
+       join statkeeper_correction_revisions r on r.capture_session_id = s.capture_session_id
+         and r.base_publication_id = p.publication_id
+       where p.publication_id = $1 and s.capture_session_id = $2 and r.working_revision_id = $3
+         and s.verified_ledger_version < $4
+         and not exists (select 1 from statkeeper_correction_discards d
+           where d.capture_session_id = r.capture_session_id and d.working_revision_id = r.working_revision_id)`,
+      [latest, command.captureSessionId, revisionId, command.expectedLedgerVersion])).rows[0];
+    if (!previous) throw new RuleViolation('statkeeper.publication.stale_basis', 'The correction has no current publication basis');
+    return previous;
   }
 
   async lockPublicationTargets(gameId: string) {
-    if ((await this.client.query('select 1 from statkeeper_publication_sources where game_id = $1', [gameId])).rowCount) {
-      throw new RuleViolation('statkeeper.publication.stale_lines', 'This game already has a publication');
-    }
     return (await this.client.query<PublicationTarget>(
       `select player_id as "playerId", id as "lineId", roster_membership_id as "rosterMembershipId",
         season_team_id as "seasonTeamId", source_kind as "sourceKind", publication_id as "publicationId",
-        points, completeness_status as completeness, verification_status as verification, version
-       from player_stat_lines where game_id = $1 order by player_id for update`, [gameId])).rows;
+        points, completeness_status as completeness, verification_status as verification, version,
+        coalesce((select jsonb_agg(jsonb_build_object('id', v.id, 'statKey', v.stat_key,
+          'recordedValue', v.recorded_value, 'coverageStatus', v.coverage_status) order by v.stat_key)
+          from player_stat_values v where v.player_stat_line_id = l.id and v.publication_id = l.publication_id), '[]') as values
+       from player_stat_lines l where game_id = $1 order by player_id for update of l`, [gameId])).rows;
   }
 
-  async saveSnapshot({command, session, projection, result, publishedAt}: VerifiedPublicationBasis) {
+  async saveSnapshot({command, session, projection, result, publishedAt, previousPublicationId}: VerifiedPublicationBasis) {
     await this.client.query(`insert into statkeeper_publication_sources
       (publication_id, capture_session_id, game_id, profile_version_id, verified_ledger_version) values ($1,$2,$3,$4,$5)`,
     [result.publicationId, command.captureSessionId, command.gameId, session.basis.context.profileVersionId, projection.ledgerVersion]);
     await this.client.query(`insert into statkeeper_publications
       (publication_id, capture_session_id, working_revision_id, command_id, published_by_account_id, published_at,
-       canonical_ledger, canonical_projection, discrepancy_accepted, discrepancy_reason)
-      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+       canonical_ledger, canonical_projection, discrepancy_accepted, discrepancy_reason, previous_publication_id)
+      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
     [result.publicationId, command.captureSessionId, session.basis.workingRevisionId, command.commandId, command.actorAccountId,
-      publishedAt, projection.canonicalLedgerJson, projection.canonicalProjectionJson, result.discrepancyAccepted, result.reason]);
+      publishedAt, projection.canonicalLedgerJson, projection.canonicalProjectionJson, result.discrepancyAccepted, result.reason,
+      previousPublicationId]);
   }
 
   private async audit(basis: VerifiedPublicationBasis, action: string, entity: string, id: string,
@@ -96,14 +128,21 @@ class Publication implements PublicationTransaction {
   async applyVerifiedProjection(basis: VerifiedPublicationBasis, targets: PublicationTarget[]) {
     const {session, command, projection, result, publishedAt} = basis;
     const applied = [];
-    for (const line of projection.playerLines) {
-      const prior = targets.find(t => t.playerId === line.playerId);
+    const existing = new Map(targets.map(t => [t.playerId, t]));
+    // A prior Statkeeper line for a nonparticipant retains its identity and history.
+    // Advance the pointer to an empty value set. Never create a DNP line or a zero.
+    const inactive = session.basis.context.participants
+      .filter(p => p.participationStatus === 'did_not_play' && existing.get(p.playerId)?.sourceKind === 'statkeeper')
+      .map(p => ({playerId: p.playerId, rosterMembershipId: p.rosterMembershipId, seasonTeamId: p.seasonTeamId,
+        completeness: 'partial' as const, values: []}));
+    for (const line of [...projection.playerLines, ...inactive]) {
+      const prior = existing.get(line.playerId);
       const lineId = prior?.lineId ?? randomUUID();
       const changed = prior
         ? await this.client.query(`update player_stat_lines set source_kind = 'statkeeper', publication_id = $3, points = null,
           verification_status = 'confirmed', completeness_status = $4, version = version + 1, updated_at = $5
-          where id = $1 and version = $2 and source_kind = 'manual_points'`,
-        [lineId, prior.version, result.publicationId, line.completeness, publishedAt])
+          where id = $1 and version = $2 and source_kind = $6 and publication_id is not distinct from $7`,
+        [lineId, prior.version, result.publicationId, line.completeness, publishedAt, prior.sourceKind, prior.publicationId])
         : await this.client.query(`insert into player_stat_lines
           (id, game_id, player_id, roster_membership_id, season_id, season_team_id, source_kind, publication_id,
            verification_status, completeness_status, created_at, updated_at)
@@ -112,7 +151,7 @@ class Publication implements PublicationTransaction {
           result.publicationId, line.completeness, publishedAt]);
       if (changed.rowCount !== 1) throw new RuleViolation('statkeeper.publication.stale_lines', 'A player statistic changed');
       const values = line.values.map(v => ({...v, id: randomUUID()}));
-      await this.client.query(`insert into player_stat_values
+      if (values.length) await this.client.query(`insert into player_stat_values
         (id, player_stat_line_id, publication_id, profile_version_id, stat_key, recorded_value, coverage_status)
         select id, $1, $2, $3, "statKey", "recordedValue", "coverageStatus"
         from jsonb_to_recordset($4::jsonb) as v(id uuid, "statKey" text, "recordedValue" bigint, "coverageStatus" text)`,
@@ -138,11 +177,13 @@ class Publication implements PublicationTransaction {
       where capture_session_id = $1 and ledger_version = $2`, [command.captureSessionId, command.expectedLedgerVersion, publishedAt]);
     const updated = await this.client.query(`update statkeeper_capture_sessions set lifecycle_status = 'published',
       latest_publication_id = $2, latest_published_revision_id = working_revision_id, updated_at = $3
-      where id = $1 and lifecycle_status = 'verified' and working_revision_id = $4`,
-    [command.captureSessionId, result.publicationId, publishedAt, session.basis.workingRevisionId]);
+      where id = $1 and lifecycle_status = 'verified' and working_revision_id = $4
+        and latest_publication_id is not distinct from $5`,
+    [command.captureSessionId, result.publicationId, publishedAt, session.basis.workingRevisionId, basis.previousPublicationId]);
     if (head.rowCount !== 1 || updated.rowCount !== 1) throw new Error('Locked publication head changed');
     await this.audit(basis, command.type, 'CaptureSession', command.captureSessionId,
-      {lifecycleStatus: 'verified', ledgerVersion: command.expectedLedgerVersion}, result);
+      {lifecycleStatus: 'verified', ledgerVersion: command.expectedLedgerVersion, publicationId: basis.previousPublicationId,
+        workingRevisionId: session.basis.workingRevisionId}, result);
     await this.client.query(`insert into command_receipts (command_id, command_type, payload_hash, result, created_at)
       values ($1,$2,$3,$4::jsonb,$5)`, [command.commandId, command.type, payloadHash, JSON.stringify(result), publishedAt]);
   }

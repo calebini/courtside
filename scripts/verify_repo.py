@@ -71,6 +71,7 @@ REQUIRED_FILES = (
     "specs/decisions/0033-persist-generic-player-stat-values.md",
     "specs/decisions/0034-publish-statkeeper-revisions.md",
     "specs/decisions/0035-deliver-member-statkeeper-evidence.md",
+    "specs/decisions/0036-correct-published-statkeeper-revisions.md",
     "specs/repo-standard.md",
     "docs/development.md",
     "docs/operations.md",
@@ -99,6 +100,7 @@ REQUIRED_FILES = (
     "src/courtside/services/correct-statkeeper-occurrence.ts",
     "src/courtside/services/review-statkeeper-session.ts",
     "src/courtside/services/publish-statkeeper-revision.ts",
+    "src/courtside/services/manage-statkeeper-correction.ts",
     "src/courtside/services/read-member-evidence.ts",
     "src/courtside/services/save-statkeeper-progress.ts",
     "src/courtside/services/statkeeper-workbench.ts",
@@ -121,6 +123,7 @@ REQUIRED_FILES = (
     "src/courtside/core/statkeeper-projection.ts",
     "src/courtside/adapters/postgres/statkeeper-review-store.ts",
     "src/courtside/adapters/postgres/statkeeper-publication-store.ts",
+    "src/courtside/adapters/postgres/statkeeper-correction-store.ts",
     "src/courtside/core/player-stat-line.ts",
     "src/courtside/core/statkeeper-canonical-json.ts",
     "src/courtside/core/statkeeper-event-ledger.ts",
@@ -203,6 +206,7 @@ REQUIRED_FILES = (
     "supabase/migrations/20261211120000_statkeeper_revision_verifications.sql",
     "supabase/migrations/20261212120000_player_stat_values.sql",
     "supabase/migrations/20261212130000_statkeeper_publications.sql",
+    "supabase/migrations/20261212140000_statkeeper_publication_corrections.sql",
     "tests/unit/statkeeper-projection.test.ts",
     "tests/unit/youtube-evidence-target.test.ts",
     "tests/fixtures/statkeeper-projection.ts",
@@ -313,6 +317,7 @@ ACCEPTED_SPECS = (
     "specs/decisions/0033-persist-generic-player-stat-values.md",
     "specs/decisions/0034-publish-statkeeper-revisions.md",
     "specs/decisions/0035-deliver-member-statkeeper-evidence.md",
+    "specs/decisions/0036-correct-published-statkeeper-revisions.md",
 )
 STATKEEPER_EXPERIENCE_SPEC = "specs/statkeeper-capture-experience.md"
 STATKEEPER_DELIVERY_SPEC = "specs/statkeeper-initial-delivery.md"

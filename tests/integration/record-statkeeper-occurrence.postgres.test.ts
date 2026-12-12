@@ -5,6 +5,8 @@ import {afterAll, beforeAll, beforeEach, describe, expect, it} from 'vitest';
 
 import {PostgresStatkeeperPublicationStore} from '@/courtside/adapters/postgres/statkeeper-publication-store';
 import {createStatkeeperPublicationService} from '@/courtside/services/publish-statkeeper-revision';
+import {PostgresStatkeeperCorrectionStore} from '@/courtside/adapters/postgres/statkeeper-correction-store';
+import {createManageStatkeeperCorrectionService} from '@/courtside/services/manage-statkeeper-correction';
 import {PostgresMemberStatisticsStore} from '@/courtside/adapters/postgres/member-statistics-store';
 import {PostgresPlayerPointsStore} from '@/courtside/adapters/postgres/player-points-store';
 import {createPlayerPointsService} from '@/courtside/services/manage-player-points';
@@ -1061,12 +1063,31 @@ describeWithDatabase('PostgreSQL Statkeeper occurrence capture and possession co
       ids.game, participationCommand(4, [ids.membershipB]));
     await review(coverageCommand(dnp ? 5 : 4));
     await review(verifyCommand(dnp ? 6 : 5));
+    return verifiedPublicationCommand();
+  }
+  async function verifiedPublicationCommand() {
     const verified = await preview();
     return {...reviewCommand(verified.ledgerVersion), type: 'publish_statkeeper_revision' as const, gameId: ids.game,
       expectedLedgerBasisHash: verified.ledgerBasisHash, expectedProjectionHash: verified.projectionHash,
       acceptDiscrepancy: true, reason: '  Vidéo incomplète  '};
   }
   function publish() { return createStatkeeperPublicationService(new PostgresStatkeeperPublicationStore(pool)); }
+  function manageCorrection() {
+    return createManageStatkeeperCorrectionService(new PostgresStatkeeperCorrectionStore(pool));
+  }
+  function beginCorrection({publicationId, ledgerVersion}: {publicationId: string; ledgerVersion: number}) {
+    return {...reviewCommand(ledgerVersion), type: 'begin_statkeeper_correction' as const, gameId: ids.game,
+      expectedPublicationId: publicationId};
+  }
+  function discardCorrection(publicationId: string, ledgerVersion: number) {
+    return {...reviewCommand(ledgerVersion), type: 'discard_statkeeper_correction' as const, gameId: ids.game,
+      expectedPublicationId: publicationId};
+  }
+  async function verifyCorrection(ledgerVersion: number, declarations = completeCoverage) {
+    const review = createStatkeeperReviewService(new PostgresStatkeeperReviewStore(pool));
+    const covered = await review(coverageCommand(ledgerVersion, declarations));
+    return review(verifyCommand(covered.ledgerVersion));
+  }
   async function manualLine(points: number | null, home = true) {
     const id = randomUUID();
     await pool.query(`insert into player_stat_lines (id, game_id, player_id, roster_membership_id, season_id, season_team_id,
@@ -1162,11 +1183,15 @@ describeWithDatabase('PostgreSQL Statkeeper occurrence capture and possession co
       definition: {...profile, projectedStatistics: profile.projectedStatistics.map(s => ({...s,
         fullLabel: {en: 'Updated points', fr: 'Nouveaux points'}}))}
     });
-    // Model an open correction without republishing the amended ledger.
-    await pool.query(`update statkeeper_capture_sessions set lifecycle_status = 'in_review', working_revision_id = $1
-      where id = $2`, [randomUUID(), ids.session]);
-    await correctionService({now: () => new Date()})(correctionCommand('void_statkeeper_occurrence', occurrenceRevisionId,
-      {expectedLedgerVersion: ledgerVersion, reason: 'Private correction'}));
+    const opened = await manageCorrection()(beginCorrection({publicationId, ledgerVersion}));
+    const voidPlay = correctionCommand('void_statkeeper_occurrence', occurrenceRevisionId,
+      {expectedLedgerVersion: opened.ledgerVersion, reason: 'Private correction'});
+    const correct = correctionService({now: () => new Date()});
+    await expect(correct({...voidPlay, reason: '   '})).rejects.toMatchObject({
+      report: {violatedRule: 'statkeeper.occurrence.void_reason'}
+    });
+    await correct(voidPlay);
+    expect((await preview()).activeOccurrenceCount).toBe(0);
     expect((await store.load(ids.adminAccount, ids.season, selection)).evidence).toEqual(evidence);
     expect((await store.load(ids.adminAccount, randomUUID(), selection)).evidence).toEqual({status: 'inaccessible'});
     for (const change of [{playerId: ids.playerB}, {gameId: randomUUID()}, {playerStatLineId: randomUUID()}]) {
@@ -1183,6 +1208,255 @@ describeWithDatabase('PostgreSQL Statkeeper occurrence capture and possession co
     expect(await store.load(ids.statkeeperAccount, ids.season, selection)).toMatchObject({
       hasAccess: true, league: {id: otherLeague}, evidence: {status: 'inaccessible'}
     });
+  });
+
+  it('binds correction commands to the live publication and replays only the original receipt after revocation', async () => {
+    const manage = manageCorrection();
+    const first = await publish()(await publicationCommand());
+    const begin = {...beginCorrection(first), reason: '  Revoir le panier  '};
+    const prior = await state();
+    for (const change of [{expectedPublicationId: randomUUID()}, {gameId: randomUUID()}, {expectedLedgerVersion: first.ledgerVersion - 1}]) {
+      await expect(manage({...begin, ...change})).rejects.toThrow();
+    }
+    await expect(manage(discardCorrection(first.publicationId, first.ledgerVersion))).rejects.toThrow();
+    expect(await state()).toEqual(prior);
+
+    const replies = await Promise.all([manage(begin), manage(begin)]);
+    const opened = replies.find(reply => !reply.receiptReused)!;
+    expect(opened).toMatchObject({lifecycleStatus: 'in_review', publicationId: first.publicationId,
+      ledgerVersion: first.ledgerVersion + 1});
+    expect(opened.workingRevisionId).not.toBe(ids.workingRevision);
+    expect(replies.find(reply => reply.receiptReused)).toEqual({...opened, receiptReused: true});
+    await expect(manage({...begin, reason: 'Different correction'})).rejects.toMatchObject({rule: 'command.idempotency'});
+    await expect(manage(beginCorrection(opened))).rejects.toThrow();
+    await expect(manage(discardCorrection(randomUUID(), opened.ledgerVersion))).rejects.toThrow();
+    const discard = discardCorrection(first.publicationId, opened.ledgerVersion);
+    await pool.query('update league_statkeeper_assignments set revoked_at = now(), revoked_by_account_id = $1 where id = $2',
+      [ids.adminAccount, ids.statkeeperAssignment]);
+    const before = await publicationCounts();
+    expect(await manage({...begin, reason: 'Revoir le panier'})).toEqual({...opened, receiptReused: true});
+    await expect(manage(discard)).rejects.toMatchObject({rule: 'authorization.statkeeper_or_league_admin_required'});
+    expect(await publicationCounts()).toEqual(before);
+    const closed = await manage({...discard, actorAccountId: ids.adminAccount});
+    expect(closed).toMatchObject({lifecycleStatus: 'published', publicationId: first.publicationId,
+      ledgerVersion: opened.ledgerVersion + 1});
+    const access = await pool.query(`select relrowsecurity as rls,
+      has_table_privilege('anon', oid, 'SELECT,INSERT,UPDATE,DELETE') as anon_access,
+      has_table_privilege('authenticated', oid, 'SELECT,INSERT,UPDATE,DELETE') as member_access
+      from pg_class where relname in ('statkeeper_correction_revisions', 'statkeeper_correction_discards')`);
+    expect(access.rows).toEqual(Array(2).fill({rls: true, anon_access: false, member_access: false}));
+    await expect(pool.query('delete from statkeeper_correction_discards')).rejects.toThrow();
+    await expect(pool.query('update statkeeper_correction_revisions set base_publication_id = base_publication_id'))
+      .rejects.toThrow();
+    await expect(manage({...beginCorrection(closed), actorAccountId: ids.adminAccount,
+      expectedLedgerVersion: first.ledgerVersion})).rejects.toMatchObject({rule: 'statkeeper.ledger.stale_version'});
+  });
+
+  it('serializes competing publish and discard requests for one verified correction', async () => {
+    const first = await publish()(await publicationCommand());
+    const manage = manageCorrection();
+    const opened = await manage(beginCorrection(first));
+    const verified = await verifyCorrection(opened.ledgerVersion);
+    const replacement = await verifiedPublicationCommand();
+    const discard = {...discardCorrection(first.publicationId, verified.ledgerVersion), actorAccountId: ids.adminAccount};
+    const before = await publicationCounts();
+    const [published, discarded] = await Promise.allSettled([publish()(replacement), manage(discard)]);
+    expect([published, discarded].filter(reply => reply.status === 'fulfilled')).toHaveLength(1);
+    if (published.status === 'rejected') {
+      expect(published.reason).toMatchObject({report: {violatedRule: 'statkeeper.ledger.stale_version'}});
+    } else {
+      expect(discarded).toMatchObject({status: 'rejected', reason: {rule: 'statkeeper.ledger.stale_version'}});
+    }
+    const current = published.status === 'fulfilled' ? published.value : first;
+    expect((await loadStatkeeperWorkbench(pool, ids.adminAccount, ids.game)).session).toMatchObject({
+      status: 'published', ledgerVersion: verified.ledgerVersion + 1, publicationId: current.publicationId
+    });
+    expect(await publicationCounts()).toMatchObject({
+      receipts: before.receipts + 1, publications: published.status === 'fulfilled' ? 2 : 1
+    });
+    expect((await pool.query('select distinct publication_id from player_stat_lines')).rows)
+      .toEqual([{publication_id: current.publicationId}]);
+  });
+
+  it('discards a verified correction and isolates its edits from the next correction of the same play', async () => {
+    const first = await publish()(await publicationCommand());
+    const manage = manageCorrection();
+    const workbench = () => loadStatkeeperWorkbench(pool, ids.statkeeperAccount, ids.game);
+    const original = await workbench();
+    const play = original.session!.occurrences[0]!;
+    const opened = await manage(beginCorrection(first));
+    expect((await workbench()).session).toMatchObject({
+      coverage: original.session!.coverage, possession: original.session!.possession, preview: {coverageStale: true}
+    });
+    const correct = correctionService({now: () => new Date()});
+    const voided = await correct(correctionCommand('void_statkeeper_occurrence', play.revisionId,
+      {expectedLedgerVersion: opened.ledgerVersion}));
+    expect(voided.possessionChanged).toBe(true);
+    const record = createStatkeeperOccurrenceRecordService(new PostgresStatkeeperOccurrenceStore(pool));
+    const extraInput = {
+      ...command(randomUUID(), randomUUID()), expectedLedgerVersion: voided.ledgerVersion,
+      actionKey: 'missed_two', evidenceTimestampMs: 52_000, evidenceWindow: null
+    };
+    const extra = await record(extraInput);
+    const replace = createStatkeeperParticipationService(new PostgresStatkeeperParticipationStore(pool));
+    const changed = await replace(ids.game, participationCommand(extra.ledgerVersion, [ids.membershipB]));
+    const verified = await verifyCorrection(changed.ledgerVersion, [{coverageGroupKey: 'scoring', status: 'partial',
+      gaps: [{reasonKey: 'missing_video', explanation: null, clockRange: null, mediaRange: null, period: null}]}]);
+    const pendingPublication = await verifiedPublicationCommand();
+    const draft = await workbench();
+    expect(draft.session).toMatchObject({status: 'verified', publicationId: first.publicationId,
+      coverage: [{status: 'partial'}], possession: [{sequenceId: ids.initialPossession}]});
+    expect(draft.participants.find(p => p.playerId === ids.playerB)?.participationStatus).toBe('did_not_play');
+
+    const discard = discardCorrection(first.publicationId, verified.ledgerVersion);
+    const prior = await publicationCounts();
+    await pool.query("alter table command_receipts add constraint fail_discard check (command_type <> 'discard_statkeeper_correction')");
+    try {
+      await expect(manage(discard)).rejects.toMatchObject({code: '23514'});
+    } finally { await pool.query('alter table command_receipts drop constraint fail_discard'); }
+    expect(await workbench()).toEqual(draft);
+    expect(await publicationCounts()).toEqual(prior);
+    const restored = await manage(discard);
+    const after = await state();
+    expect(await manage(discard)).toEqual({...restored, receiptReused: true});
+    await expect(publish()(pendingPublication)).rejects.toMatchObject({report: {violatedRule: 'statkeeper.ledger.stale_version'}});
+    expect(await state()).toEqual(after);
+    expect(after).toMatchObject({occurrence_count: 3, lifecycle_status: 'published'});
+    expect(await workbench()).toEqual({...original, session: {...original.session, ledgerVersion: verified.ledgerVersion + 1}});
+    expect(await publicationCounts()).toMatchObject({publications: 1, stats: 2, mappings: 1});
+
+    const reopened = await manage(beginCorrection(restored));
+    expect(reopened.workingRevisionId).not.toBe(opened.workingRevisionId);
+    // A discarded edit cannot shadow the published play. A discarded-only play
+    // can still acknowledge its exact command but cannot be recorded again by ID.
+    expect(await record({...command(randomUUID()), expectedLedgerVersion: reopened.ledgerVersion}))
+      .toMatchObject({occurrenceReused: true, occurrenceRevisionId: play.revisionId});
+    expect(await record(extraInput)).toEqual({...extra, receiptReused: true});
+    await expect(record({...extraInput, commandId: randomUUID(), expectedLedgerVersion: reopened.ledgerVersion}))
+      .rejects.toMatchObject({report: {violatedRule: 'statkeeper.occurrence.identity'}});
+    await expect(replace(ids.game, participationCommand(reopened.ledgerVersion, [ids.membershipA])))
+      .rejects.toMatchObject({rule: 'statkeeper.participation.active_assignment', conflict: {occurrenceId: ids.occurrence}});
+    const revised = await correct(correctionCommand('revise_statkeeper_occurrence', play.revisionId,
+      {expectedLedgerVersion: reopened.ledgerVersion}));
+    expect(revised.previousOccurrenceRevisionId).toBe(play.revisionId);
+    expect(revised.occurrenceRevisionId).not.toBe(voided.occurrenceRevisionId);
+    expect((await workbench()).session!.occurrences).toMatchObject([
+      {revisionId: revised.occurrenceRevisionId, disposition: 'active', evidenceTimestampMs: 45_000}
+    ]);
+    await verifyCorrection(revised.ledgerVersion);
+    const second = await publish()(await verifiedPublicationCommand());
+    const lineId = (await pool.query('select id from player_stat_lines where player_id = $1', [ids.playerA])).rows[0].id;
+    const {evidence} = await new PostgresMemberStatisticsStore(pool).load(ids.adminAccount, ids.season, {
+      surface: 'box', gameId: ids.game, playerId: ids.playerA, playerStatLineId: lineId, statKey: 'points',
+      expectedPublicationId: second.publicationId
+    });
+    expect(evidence).toMatchObject({recordedValue: 2, contributions: [
+      {eventId: revised.eventIds[0], occurrenceRevisionId: revised.occurrenceRevisionId, timestampMs: 45_000}
+    ]});
+    expect(await publicationCounts()).toMatchObject({publications: 2, stats: 4, mappings: 2});
+  });
+
+  it('replaces values and evidence only at commit, retaining earlier publications, audits and receipts', async () => {
+    const playerStatLineId = await manualLine(9);
+    const original = await publicationCommand();
+    const first = await publish()(original);
+    const snapshot = async () => (await pool.query('select * from statkeeper_publications where publication_id = $1',
+      [first.publicationId])).rows[0];
+    const priorSnapshot = await snapshot();
+    const member = new PostgresMemberStatisticsStore(pool);
+    const evidence = async (expectedPublicationId: string | null) => (await member.load(ids.adminAccount, ids.season,
+      {surface: 'log', gameId: ids.game, playerId: ids.playerA, playerStatLineId, statKey: 'points', expectedPublicationId})).evidence;
+    const priorEvidence = await evidence(first.publicationId);
+    expect(priorEvidence).toMatchObject({recordedValue: 2, contributions: [{timestampMs: 42_000}]});
+    const manage = manageCorrection();
+    const opened = await manage(beginCorrection(first));
+    const play = (await loadStatkeeperWorkbench(pool, ids.adminAccount, ids.game)).session!.occurrences[0]!;
+    const missed = await correctionService({now: () => new Date()})(correctionCommand(
+      'revise_statkeeper_occurrence', play.revisionId, {
+        expectedLedgerVersion: opened.ledgerVersion, replacement: {
+          actionKey: 'missed_two', evidenceTimestampMs: 42_000, evidenceWindow: null,
+          period: {kind: 'regulation', ordinal: 1}, clock: {state: 'exact', remainingMs: 558_000},
+          participantSelections: [{roleKey: 'shooter', playerId: ids.playerA}], operatorNote: null
+        }
+      }));
+    await expect(reviewService()(verifyCommand(missed.ledgerVersion)))
+      .rejects.toMatchObject({report: {violatedRule: 'statkeeper.coverage.stale'}});
+    await verifyCorrection(missed.ledgerVersion);
+    const replacement = await verifiedPublicationCommand();
+    await expect(publish()({...replacement, acceptDiscrepancy: false, reason: ''}))
+      .rejects.toMatchObject({report: {violatedRule: 'statkeeper.publication.discrepancy'}});
+    const counts = await publicationCounts(), prior = await state();
+    expect(await evidence(null)).toEqual(priorEvidence);
+
+    // Fail the last write after the replacement lines, values and snapshot have been prepared.
+    await pool.query(`alter table command_receipts add constraint fail_republish
+      check (command_type <> 'publish_statkeeper_revision') not valid`);
+    try {
+      await expect(publish()(replacement)).rejects.toMatchObject({code: '23514'});
+    } finally { await pool.query('alter table command_receipts drop constraint fail_republish'); }
+    expect(await state()).toEqual(prior);
+    expect(await publicationCounts()).toEqual(counts);
+    expect(await evidence(first.publicationId)).toEqual(priorEvidence);
+
+    const second = await publish()(replacement);
+    expect(second.publicationId).not.toBe(first.publicationId);
+    expect(second.ledgerVersion).toBe(replacement.expectedLedgerVersion + 1);
+    expect(await publish()(replacement)).toEqual({...second, receiptReused: true});
+    expect(await publish()(original)).toEqual({...first, receiptReused: true});
+    expect(await snapshot()).toEqual(priorSnapshot);
+    expect((await pool.query('select previous_publication_id from statkeeper_publications where publication_id = $1',
+      [second.publicationId])).rows).toEqual([{previous_publication_id: first.publicationId}]);
+    expect(await publicationCounts()).toEqual({publications: 2, sources: 2, lines: 2, stats: 4, mappings: 1,
+      audits: counts.audits + 4, receipts: counts.receipts + 1});
+    expect((await pool.query(`select previous_value, new_value from audit_records
+      where action = 'publish_player_stat_line' and entity_id = $1 and new_value->>'publicationId' = $2`,
+    [playerStatLineId, second.publicationId])).rows).toMatchObject([{
+      previous_value: {publicationId: first.publicationId, version: 1,
+        values: [{statKey: 'points', recordedValue: 2, coverageStatus: 'partial'}]},
+      new_value: {publicationId: second.publicationId, version: 2,
+        values: [{statKey: 'points', recordedValue: 0, coverageStatus: 'partial'}]}
+    }]);
+    expect(await evidence(first.publicationId)).toEqual({status: 'stale'});
+    expect(await evidence(second.publicationId)).toMatchObject({status: 'published', recordedValue: 0,
+      playerStatLineId, coverageStatus: 'partial', contributions: []});
+    await expect(manage({...beginCorrection(second), expectedPublicationId: first.publicationId})).rejects.toThrow();
+    const next = await manage(beginCorrection(second));
+    expect((await loadStatkeeperWorkbench(pool, ids.adminAccount, ids.game)).session).toMatchObject({
+      publicationId: second.publicationId, occurrences: [{revisionId: missed.occurrenceRevisionId, actionKey: 'missed_two'}]
+    });
+    await manage(discardCorrection(second.publicationId, next.ledgerVersion));
+    expect(await evidence(null)).toEqual(await evidence(second.publicationId));
+  });
+
+  it('withdraws a former appearance without exposing a false zero and reuses the line when reinstated', async () => {
+    const first = await publish()(await publicationCommand());
+    const {id} = (await pool.query('select id from player_stat_lines where player_id = $1', [ids.playerB])).rows[0];
+    const replace = createStatkeeperParticipationService(new PostgresStatkeeperParticipationStore(pool));
+    const member = new PostgresMemberStatisticsStore(pool);
+    const read = () => member.load(ids.adminAccount, ids.season, {surface: 'box', gameId: ids.game, playerId: ids.playerB,
+      playerStatLineId: id, statKey: 'points', expectedPublicationId: null});
+    const opened = await manageCorrection()(beginCorrection(first));
+    const removed = await replace(ids.game, participationCommand(opened.ledgerVersion, [ids.membershipB]));
+    await verifyCorrection(removed.ledgerVersion);
+    expect((await read()).evidence).toMatchObject({publicationId: first.publicationId, recordedValue: 0});
+    const second = await publish()(await verifiedPublicationCommand());
+    const dnp = await read();
+    expect(dnp.evidence).toEqual({status: 'inaccessible'});
+    expect(dnp.selectedSeason!.completedGames[0]!.awayPlayers).toMatchObject([
+      {playerId: ids.playerB, points: null, publishedValues: []}
+    ]);
+    expect((await pool.query('select publication_id from player_stat_values where player_stat_line_id = $1', [id])).rows)
+      .toEqual([{publication_id: first.publicationId}]);
+
+    const reopened = await manageCorrection()(beginCorrection(second));
+    const restored = await replace(ids.game, participationCommand(reopened.ledgerVersion, []));
+    await verifyCorrection(restored.ledgerVersion);
+    expect((await read()).evidence).toEqual({status: 'inaccessible'});
+    const third = await publish()(await verifiedPublicationCommand());
+    expect((await read()).evidence).toMatchObject({playerStatLineId: id, publicationId: third.publicationId, recordedValue: 0});
+    expect((await pool.query('select id, version from player_stat_lines where player_id = $1', [ids.playerB])).rows)
+      .toEqual([{id, version: 2}]);
+    expect(await publicationCounts()).toMatchObject({publications: 3, lines: 2, stats: 5, mappings: 3});
   });
 
   it('exposes an unavailable game clock without its explanation and preserves partial zero', async () => {

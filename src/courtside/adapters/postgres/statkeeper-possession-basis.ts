@@ -6,8 +6,7 @@ import {normalizePossessionSequences, type StatkeeperPossessionSequence} from '@
 export async function loadPossessionBasis(client: PoolClient, captureSessionId: string, workingRevisionId: string) {
   const result = await client.query<{id: string; sequences: unknown}>(
     `select id, sequences from statkeeper_possession_bases
-      where capture_session_id = $1 and working_revision_id = $2
-      order by ledger_version desc limit 1`,
+      where capture_session_id = $1 and id = statkeeper_possession_basis_id($1, $2)`,
     [captureSessionId, workingRevisionId]
   );
   const row = result.rows[0];

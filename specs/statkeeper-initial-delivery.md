@@ -637,8 +637,10 @@ Because initial publication requires every Coverage Group to be reviewed, its St
 emits `complete` or `partial` values. `not_recorded` preserves the domain representation of unknown
 for manual, historical, and later workflows; it is not synthesized from a reviewed absence.
 
-A Player declared `did_not_play` receives no Statkeeper Player Stat Line. Statistical Events and
-values are attributed only through the eligible membership captured by preflight.
+A Player declared `did_not_play` receives no current Statkeeper Player Stat Line. A correction
+that withdraws a published appearance retains the historical line identity with no current values
+or contributions. Statistical Events and values are attributed only through the eligible
+membership captured by preflight.
 
 Line completeness is `complete` only when every member-visible projected Statistic is complete;
 otherwise it is `partial`. A verified publication writes `confirmed` verification even when the
@@ -788,10 +790,14 @@ contribution set requires the normal correction flow.
 
 ## Correction and Abandonment
 
-`begin_statkeeper_correction` requires a `published` session, expected latest Publication identity,
-current authority, and an optional reason. It creates a working revision based on the latest
+Opening and discarding a correction both require current authority, the expected ledger version
+and the latest Publication identity. Each accepts an optional reason, advances the ledger once
+and records the transition in audit and a receipt.
+
+`begin_statkeeper_correction` requires a `published` session. It creates a working revision based on the latest
 published occurrence revisions, participation, possession, and coverage while leaving member reads
-on the published snapshot. State becomes `in_review`.
+on the published snapshot. State becomes `in_review`. Inherited coverage must be reviewed and
+saved again before verification.
 
 The ordinary revise, void, participation, possession, coverage, verification, preview, and publish
 commands operate on the correction revision. Published evidence voiding requires a reason.

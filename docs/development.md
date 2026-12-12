@@ -95,7 +95,14 @@ before a correction can be accepted. Review coverage and select **Verify revisio
 reviewed basis. **Publish revision** publishes member statistics and closes manual entry for that Game.
 When the scores differ, accept the discrepancy and explain the gap to publish partial subtotals.
 If confirmation is lost, use **Check publication** in the same tab, even after reloading. The
-original command is reconciled before any write. Published sessions are read-only.
+original command is reconciled before any write.
+
+On a published Game, choose **Begin correction**. The draft starts with the published plays,
+participation, possession and coverage. Give a reason when voiding a published play. Review the
+coverage again, then select **Save coverage**, **Verify revision** and **Publish correction**.
+Use **Check publication** if the response is lost. **Discard correction** returns to the last
+publication, even after verification. Members see the previous values and plays until the
+correction is published. Refresh an older evidence selection to see the current statistics.
 
 Open `/en/stats` or `/fr/stats` as a member. Select a published number in a Game log or box
 score, then select a play to seek the recording or open it on YouTube. The profile saved with the

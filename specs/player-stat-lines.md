@@ -55,6 +55,11 @@ A first [Statkeeper publication](decisions/0034-publish-statkeeper-revisions.md)
 of the Game's statistics. It reuses existing appeared lines, stores confirmed generic values and
 closes manual entry for the whole Game. Earlier accepted manual commands retain receipt replay.
 
+[Republication](decisions/0036-correct-published-statkeeper-revisions.md) advances the existing
+line version. Withdrawing an appearance preserves the historical line identity and earlier
+values. The current Publication contains no values for that Player and members see no current
+line. Reinstating the appearance reuses the same identity.
+
 ## Delivery and Privacy Boundary
 
 The initial UI is an expandable Player-points form attached to each completed Game in the

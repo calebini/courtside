@@ -53,10 +53,12 @@ export async function loadStatkeeperWorkbench(pool: Pool, actorId: string, gameI
       const previous = stored.basis.possession.previousBasisId ? (await client.query<{sequences: unknown}>(
         'select sequences from statkeeper_possession_bases where id = $1', [stored.basis.possession.previousBasisId])).rows[0] : null;
       const snapshot = (await client.query<{
-        publication_id: string | null; ledger_basis_hash: string | null; projection_hash: string | null;
+        publication_id: string | null; published_occurrences: string[]; ledger_basis_hash: string | null; projection_hash: string | null;
         published_scores: {home: number; away: number} | null; verified_ledger_version: string | null;
       }>(`select s.latest_publication_id as publication_id, v.ledger_basis_hash, v.projection_hash,
-        p.canonical_ledger::jsonb->'scores' as published_scores, source.verified_ledger_version
+        p.canonical_ledger::jsonb->'scores' as published_scores, source.verified_ledger_version,
+        array(select occurrence_id from statkeeper_published_occurrences
+              where capture_session_id = s.id and disposition = 'active') as published_occurrences
         from statkeeper_capture_sessions s
         left join statkeeper_revision_verifications v on v.capture_session_id = s.id
           and v.working_revision_id = s.working_revision_id and v.ledger_version = $2
@@ -71,18 +73,20 @@ export async function loadStatkeeperWorkbench(pool: Pool, actorId: string, gameI
       const verification = stored.lifecycleStatus === 'verified' && snapshot.ledger_basis_hash === preview.ledgerBasisHash
         && snapshot.projection_hash === preview.projectionHash
         ? {ledgerBasisHash: snapshot.ledger_basis_hash, projectionHash: snapshot.projection_hash} : null;
+      const publishedOccurrences = new Set(snapshot.published_occurrences);
       const occurrences = stored.basis.occurrences.map((record): WorkbenchOccurrence => {
         const p = JSON.parse(record.canonicalPayload);
         const actors = new Map<string, string>();
         for (const event of p.events) for (const actor of event.assignments) actors.set(actor.role_key, actor.player_id);
-        return {occurrenceId: record.occurrenceId, revisionId: record.occurrenceRevisionId, revisionNumber: record.revisionNumber, disposition: record.disposition,
+        return {occurrenceId: record.occurrenceId, publishedEvidence: publishedOccurrences.has(record.occurrenceId),
+          revisionId: record.occurrenceRevisionId, revisionNumber: record.revisionNumber, disposition: record.disposition,
           actionKey: p.capture_action_key ?? null, evidenceTimestampMs: p.evidence_timestamp_ms,
           evidenceWindow: p.evidence_window ? {startMs: p.evidence_window.start_ms, endMs: p.evidence_window.end_ms} : null,
           period: p.period, clock: p.clock_annotation.state === 'unavailable' ? {state: 'unavailable', reason: p.clock_annotation.reason}
             : {state: p.clock_annotation.state, remainingMs: p.clock_annotation.remaining_ms, reason: p.clock_annotation.reason},
           participantSelections: [...actors].map(([roleKey, playerId]) => ({roleKey, playerId})), operatorNote: p.operator_note};
       }).sort((a,b) => b.evidenceTimestampMs - a.evidenceTimestampMs || a.occurrenceId.localeCompare(b.occurrenceId));
-      session = {id: game.sessionId!, status: stored.lifecycleStatus, ledgerVersion: stored.basis.context.ledgerVersion,
+      session = {id: game.sessionId!, workingRevisionId: stored.basis.workingRevisionId, status: stored.lifecycleStatus, ledgerVersion: stored.basis.context.ledgerVersion,
         recoveryKey: statkeeperCanonicalHash([actorId, game.id, game.sessionId]), publicationId: snapshot.publication_id, verification,
         progressVersion: Number(progress.progress_version), progress: {playbackOffsetMs: Number(progress.playback_offset_ms),
           period: {kind: progress.active_period_kind, ordinal: Number(progress.active_period_ordinal)},

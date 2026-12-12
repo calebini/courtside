@@ -24,13 +24,14 @@ The accepted [Statkeeper/League ownership decision](decisions/0030-separate-stat
 separates capture/review from competition operations without separating deployment or persistence.
 Statkeeper owns profile semantics and capture evidence; League administration controls active-profile
 selection, Courtside Media owns stable media identity, and League statistics owns authoritative
-stat-line acceptance. First publication uses a single atomic transaction coordinated by
+stat-line acceptance. Each publication uses a single atomic transaction coordinated by
 Statkeeper across those responsibilities. Current identity/access, audit, receipt, and transaction
 infrastructure remain shared; no raw internal ledger-append entry point becomes public.
 
 Statkeeper runs inside Courtside and uses its Game, Player, roster and authorization records.
 Each delivery slice adopts the [internal interface operations](statkeeper-interfaces.md) its
-workflow needs. First publication uses SI-06. Member evidence navigation uses SI-07 to read current
+workflow needs. Initial publication and [republication](decisions/0036-correct-published-statkeeper-revisions.md)
+use SI-06. Member evidence navigation uses SI-07 to read current
 admission, visible values and published contributions in one read-only repeatable-read transaction.
 
 Authoritative server-side mutations use `node-postgres` with parameterized SQL and an explicitly checked-out client for the full transaction. Runtime connections use a bounded pool configured by the PostgreSQL adapter. Supabase Data API calls are not combined to approximate an authoritative transaction, and PostgreSQL RPC functions are not used as a parallel application-service layer in this slice.

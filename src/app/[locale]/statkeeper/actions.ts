@@ -2,6 +2,8 @@
 
 import {revalidatePath} from 'next/cache';
 import {PostgresStatkeeperPublicationStore} from '@/courtside/adapters/postgres/statkeeper-publication-store';
+import {PostgresStatkeeperCorrectionStore} from '@/courtside/adapters/postgres/statkeeper-correction-store';
+import {createManageStatkeeperCorrectionService} from '@/courtside/services/manage-statkeeper-correction';
 import {createStatkeeperPublicationService, PublicationRejected} from '@/courtside/services/publish-statkeeper-revision';
 import {RuleViolation} from '@/courtside/core/errors';
 import {loadStatkeeperWorkbench} from '@/courtside/adapters/postgres/statkeeper-workbench-store';
@@ -42,6 +44,10 @@ export async function executeStatkeeperAction(gameId: string, raw: StatkeeperWor
       const result = await createStatkeeperPublicationService(new PostgresStatkeeperPublicationStore(pool))(
         {...raw, gameId, actorAccountId: account.id});
       publicationId = result.publicationId;
+    } else if (raw.type === 'begin_statkeeper_correction' || raw.type === 'discard_statkeeper_correction') {
+      // The service binds the selected Game on a fresh write and in the receipt hash.
+      await createManageStatkeeperCorrectionService(new PostgresStatkeeperCorrectionStore(pool))(
+        {...raw, gameId, actorAccountId: account.id});
     } else if (raw.type === 'start_statkeeper_session') {
       await loadStatkeeperWorkbench(pool, account.id, gameId);
       if (raw.gameId !== gameId || !raw.confirmedProfileVersionId || !Array.isArray(raw.confirmedRosterMembershipIds)) throw new RuleViolation('statkeeper.session.preflight_changed', 'Confirm preflight');
@@ -74,6 +80,9 @@ export async function executeStatkeeperAction(gameId: string, raw: StatkeeperWor
     if (error instanceof StaleParticipation) return {status: 'rejected', rule: error.rule, currentLedgerVersion: error.currentLedgerVersion};
     if (error instanceof ParticipationInUse) return {status: 'rejected', rule: error.rule, participationConflict: error.conflict};
     if (error instanceof RuleViolation) return {status: 'rejected', rule: error.rule};
+    if (raw.type === 'begin_statkeeper_correction' || raw.type === 'discard_statkeeper_correction') {
+      return {status: 'retryable', commandId: raw.commandId};
+    }
     if (error instanceof Error && 'report' in error) {
       const report = error.report as {violatedRule?: string; currentLedgerVersion?: number};
       return {status: 'rejected', rule: report.violatedRule ?? 'statkeeper.command.invalid', currentLedgerVersion: report.currentLedgerVersion};

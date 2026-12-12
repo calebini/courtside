@@ -121,6 +121,76 @@ async function checkMemberEvidence(page: Page, sessionId: string) {
   await expect(page.getByText('League Statkeeper or Administrator access is required.')).toBeVisible();
 }
 
+async function checkRepublication(operator: Page, member: Page, originalPublicationId: string) {
+  await member.goto(`/en/stats?game=${gameId}`);
+  const scorer = member.locator('#box-score').getByRole('row').filter({hasText: dnpName});
+  await scorer.getByRole('link', {name: /Points 4/}).click();
+  const plays = member.locator('#plays');
+  await expect(plays.getByRole('listitem')).toHaveCount(2);
+  const oldLink = member.url();
+  expect(oldLink).toContain(originalPublicationId);
+
+  await mockVideo(operator);
+  await signIn(operator);
+  await operator.goto(`/fr/statkeeper?league=${leagueId}&game=${gameId}`);
+  const row = operator.getByRole('row').filter({hasText: '1:15.625'});
+  await operator.getByLabel('Motif de la correction (facultatif)').fill('Vérifier le dernier panier');
+  await operator.getByRole('button', {name: 'Commencer une correction'}).click();
+  await expect(operator.getByText(/Correction en cours/)).toBeVisible();
+  await row.getByRole('button', {name: 'Annuler', exact: true}).click();
+  await operator.getByLabel('Motif de l’annulation').fill('Panier en double');
+  await operator.getByRole('button', {name: 'Confirmer l’annulation'}).click();
+  await expect(row).toContainText('Annulée');
+  operator.once('dialog', dialog => dialog.accept());
+  await operator.getByRole('button', {name: 'Abandonner la correction'}).click();
+  await expect(operator.getByRole('button', {name: 'Commencer une correction'})).toBeEnabled();
+  await expect(row).toContainText('Active');
+  await operator.getByRole('link', {name: 'English', exact: true}).click();
+  await operator.getByRole('button', {name: 'Begin correction'}).click();
+  await expect(operator.getByText(/Correction in progress/)).toBeVisible();
+  const verify = operator.getByRole('button', {name: 'Verify revision'});
+  await expect(verify).toBeDisabled();
+  await row.getByRole('button', {name: 'Void', exact: true}).click();
+  const confirm = operator.getByRole('button', {name: 'Confirm void'});
+  await expect(confirm).toBeDisabled();
+  await operator.getByLabel('Reason for voiding').fill('Duplicate basket');
+  await confirm.click();
+  await expect(row).toContainText('Void · Revision 3');
+  await operator.getByRole('button', {name: 'Save coverage'}).click();
+  await verify.click();
+  const publish = operator.getByRole('button', {name: 'Publish correction'});
+  await expect(publish).toBeDisabled();
+  await member.reload();
+  await expect(plays.getByRole('listitem')).toHaveCount(2);
+  await expect(plays.getByRole('heading')).toContainText('Points 4');
+
+  await operator.getByLabel(/I accept the score difference/).check();
+  await operator.getByLabel('Reason for the score difference').fill('Missing video');
+  let loseResponse = true;
+  await operator.route('**/en/statkeeper?**', async route => {
+    if (loseResponse && route.request().postData()?.includes('publish_statkeeper_revision')) {
+      loseResponse = false;
+      await route.fetch();
+      await route.abort('failed');
+    } else await route.continue();
+  });
+  await publish.click();
+  await operator.getByRole('button', {name: 'Check publication'}).click();
+  await expect(operator.getByRole('button', {name: 'Begin correction'})).toBeEnabled();
+  // Reload the actual bookmarked selection. Navigating to the same #plays fragment
+  // would only scroll the document, without requesting a new membership snapshot.
+  expect(member.url()).toBe(oldLink);
+  await member.reload();
+  await expect(plays).toContainText('statistics have changed');
+  await scorer.getByRole('link', {name: /Points 2/}).click();
+  await expect(plays.getByRole('listitem')).toHaveCount(1);
+  await expect(plays.getByRole('button', {name: 'Watch at 0:42.125'})).toBeVisible();
+  await expect(member.locator('.official-score')).toContainText('80–70');
+  expect(await member.content()).not.toContain('Duplicate basket');
+  expect((await pool.query(`select previous_publication_id from statkeeper_publications
+    where previous_publication_id = $1`, [originalPublicationId])).rows).toEqual([{previous_publication_id: originalPublicationId}]);
+}
+
 test.describe('Statkeeper functional workbench', () => {
   test.skip(!database, 'Requires the disposable seeded local database');
   test.beforeAll(async () => {
@@ -298,11 +368,16 @@ test.describe('Statkeeper functional workbench', () => {
       [sessionId])).rows).toEqual([publication]);
     expect((await pool.query('select count(*)::int as total from statkeeper_published_contributions m join player_stat_values v on v.id = m.player_stat_value_id where v.publication_id = $1',
       [publication.publication_id])).rows[0].total).toBe(3);
+    // Keep the workbench open while its post-publication refresh finishes.
+    const stats = await page.context().newPage();
     await test.step('Follow published plays from both member views', async () => {
-      // Keep the workbench open while its post-publication refresh finishes.
-      const stats = await page.context().newPage();
       await mockVideo(stats);
       await checkMemberEvidence(stats, sessionId);
+    });
+    await test.step('Discard a correction and recover a replacement while a member watches', async () => {
+      const operator = await page.context().browser()!.newPage({baseURL: new URL(stats.url()).origin});
+      try { await checkRepublication(operator, stats, publication.publication_id); }
+      finally { await operator.close(); }
     });
   });
 

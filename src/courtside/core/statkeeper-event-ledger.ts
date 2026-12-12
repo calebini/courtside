@@ -872,6 +872,8 @@ export function buildStatkeeperVoidRevision(input: {
   readonly context: StatkeeperLedgerContext;
   readonly actorAccountId: string;
   readonly current: StatkeeperOccurrenceLedgerRecord;
+  /** Includes numbers reserved by discarded correction revisions. */
+  readonly lastRevisionNumber?: number;
   readonly revisionNumber: number;
   readonly reason: string | null;
 }): StatkeeperOccurrenceLedgerRecord {
@@ -880,8 +882,9 @@ export function buildStatkeeperVoidRevision(input: {
   const revisionNumber = requirePositiveInteger(
     input.revisionNumber, 'statkeeper.occurrence.revision', 'Occurrence revision number'
   );
-  if (revisionNumber !== input.current.revisionNumber + 1) {
-    throw new RuleViolation('statkeeper.occurrence.revision', 'Void revision must immediately follow the current occurrence revision');
+  const last = input.lastRevisionNumber ?? input.current.revisionNumber;
+  if (last < input.current.revisionNumber || revisionNumber !== last + 1) {
+    throw new RuleViolation('statkeeper.occurrence.revision', 'Void revision must immediately follow the last allocated revision number');
   }
   let currentPayload: Record<string, StatkeeperJsonValue>;
   try {

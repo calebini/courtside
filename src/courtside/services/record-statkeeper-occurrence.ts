@@ -80,6 +80,7 @@ export interface StoredStatkeeperCaptureSession {
 }
 
 export interface StoredCaptureOccurrence {
+  readonly discarded: boolean;
   readonly occurrenceId: string;
   readonly occurrenceRevisionId: string;
   readonly revisionNumber: number;
@@ -478,7 +479,7 @@ export function createStatkeeperOccurrenceRecordService(
       );
       const acceptedAt = now();
       if (existing) {
-        if (existing.revisionNumber !== 1) {
+        if (existing.discarded || existing.revisionNumber !== 1) {
           throw rejection(command, {
             entityType: 'GameOccurrence', entityId: command.occurrenceId,
             currentStateOrCondition: `occurrence revision ${existing.revisionNumber}`,

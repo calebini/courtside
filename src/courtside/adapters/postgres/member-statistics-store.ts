@@ -131,6 +131,7 @@ interface EligiblePlayerRow {
   team_name: string;
   points: number | null;
   line_id: string | null;
+  withdrawn: boolean;
   publication_id: string | null;
   profile_version_id: string | null;
   stat_values: Parameters<typeof projectMemberLine>[2] | null;
@@ -250,7 +251,14 @@ export class PostgresMemberStatisticsStore {
               p.id as player_id, p.display_name as player_name,
               rm.season_team_id, t.name as team_name,
               psl.id as line_id, psl.points, psl.verification_status, psl.publication_id,
-              published.profile_version_id, published.stat_values
+              published.profile_version_id, published.stat_values,
+              -- Only empty published lines need a withdrawal check. Never consult draft participation.
+              case when psl.publication_id is not null and published.stat_values is null then exists (
+                select 1 from statkeeper_publications pub
+                where pub.publication_id = psl.publication_id and pub.previous_publication_id is not null
+                  and pub.canonical_ledger::jsonb->'participation' @> jsonb_build_array(jsonb_build_object(
+                    'roster_membership_id', rm.id, 'status', 'did_not_play'))
+              ) else false end as withdrawn
          from games g
          join roster_memberships rm
            on rm.season_id = g.season_id
@@ -292,7 +300,7 @@ export class PostgresMemberStatisticsStore {
     }
     const lines = new Map<string, ReturnType<typeof projectMemberLine>>();
     for (const row of eligibleResult.rows) {
-      if (!row.line_id || !row.verification_status) continue;
+      if (row.withdrawn || !row.line_id || !row.verification_status) continue;
       const profile = row.profile_version_id ? profiles.get(row.profile_version_id) : null;
       if (row.publication_id && !profile) throw new Error('Missing published league profile');
       lines.set(row.line_id, projectMemberLine({
@@ -322,7 +330,7 @@ export class PostgresMemberStatisticsStore {
       return {
         gameId: row.game_id, playerId: row.player_id, playerName: row.player_name,
         points: points?.coverageStatus === 'complete' ? points.recordedValue : row.points,
-        verificationStatus: row.verification_status
+        verificationStatus: row.withdrawn ? null : row.verification_status
       };
     }));
     const leaderboardByPlayer = new Map(leaderboard.map((row) => [row.playerId, row]));

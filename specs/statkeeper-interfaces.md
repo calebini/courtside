@@ -20,22 +20,15 @@ Statkeeper operates inside Courtside. A delivery slice introduces an interface o
 workflow needs to cross an ownership boundary. Each operation ships with its first caller and
 the checks for the behavior that caller uses.
 
-There are two distinct delivery classes:
-
-- **Existing workflow:** these services and adapters support capture, publication and member
-  reads. A slice can adopt individual operations as it changes the corresponding workflow.
-- **Future delivery:** Replacement publication will introduce its remaining operations with
-  its first caller.
-
-| ID | Interface | Provider → consumer | Class |
-| --- | --- | --- | --- |
-| SI-01 | Trusted identity and current access | Courtside identity/access → Statkeeper and member delivery | Existing workflow |
-| SI-02 | Competition context | League → Statkeeper | Existing workflow |
-| SI-03 | Profile versions and active selection | Statkeeper profile semantics + League selection → capture and member presentation | Existing workflow |
-| SI-04 | Game Media and playback | Courtside Media/provider adapter → Statkeeper and member statistics | Existing workflow |
-| SI-05 | Authorized Statkeeper facade | Statkeeper → application delivery | Existing workflow |
-| SI-06 | Transactional publication acceptance | League statistics → Statkeeper orchestration | First publication delivered, replacement later |
-| SI-07 | Published evidence projection | League stat-line reads and Statkeeper publication reads → Courtside member statistics | Existing workflow |
+| ID | Interface | Provider → consumer |
+| --- | --- | --- |
+| SI-01 | Trusted identity and current access | Courtside identity/access → Statkeeper and member delivery |
+| SI-02 | Competition context | League → Statkeeper |
+| SI-03 | Profile versions and active selection | Statkeeper profile semantics + League selection → capture and member presentation |
+| SI-04 | Game Media and playback | Courtside Media/provider adapter → Statkeeper and member statistics |
+| SI-05 | Authorized Statkeeper facade | Statkeeper → application delivery |
+| SI-06 | Transactional publication acceptance | League statistics → Statkeeper orchestration |
+| SI-07 | Published evidence projection | League stat-line reads and Statkeeper publication reads → Courtside member statistics |
 
 ## Common Contract Rules
 
@@ -241,7 +234,8 @@ The initial `executeCaptureCommand` allowlist is exactly the implemented workflo
 `start_statkeeper_session`, `record_statkeeper_occurrence`, `revise_statkeeper_occurrence`,
 `void_statkeeper_occurrence`, `set_statkeeper_possession`, `save_statkeeper_progress`,
 `replace_statkeeper_participation`, `submit_statkeeper_for_review`, `replace_statkeeper_coverage`,
-`verify_statkeeper_revision`, and `publish_statkeeper_revision`.
+`verify_statkeeper_revision`, `publish_statkeeper_revision`, `begin_statkeeper_correction`,
+and `discard_statkeeper_correction`.
 
 Reuse command/result types from the corresponding services, removing actor identity from delivery
 inputs and injecting it server-side. Retain the current Game-to-session binding check. Commands
@@ -251,6 +245,10 @@ Session start creates ledger version one and takes no expected ledger version. P
 own expected progress version. No new command discriminator or alternate write
 path is implied by the facade method name. Existing workbench response adaptation continues to
 support accepted-without-refresh, rejected, and retryable states.
+
+Beginning and discarding a correction require the expected latest Publication ID and ledger
+version. Both accept an optional reason and support receipt-only replay. A correction uses
+the existing review, verification and publication operations.
 
 For a service that supports receipt replay after revocation, `executeCaptureCommand` returns the
 original acknowledgement when the authenticated actor, command identity and canonical content
@@ -273,9 +271,7 @@ foundation `record_statkeeper_ledger_occurrence` operation remains internal and 
 allowlist because it is not the authorized action-expansion boundary.
 
 The operator DTO may include operator notes and working occurrences, but not private competing-actor
-identity. Never use it for member evidence. Post-publication working-revision
-commands and abandonment are not added to the runtime facade
-until their own delivery slices implement and test the authoritative contracts.
+identity. Never use it for member evidence. Abandonment remains outside the runtime allowlist.
 
 ## SI-06 — Transactional Publication Acceptance
 
@@ -329,9 +325,13 @@ When the recomputed scoring comparison has a mismatch, Statkeeper records the re
 acceptance and nonblank reason in a discrepancy-acceptance Audit Record in the same transaction,
 even if no Player Stat Line materially changed. With matching scores, the orchestrator ignores
 discrepancy acceptance and emits no discrepancy audit or reason. Statkeeper then completes session
-publication state and the command receipt before commit. All partial failures before commit roll back the entire operation. Existing published values
-stay visible while a correction is reviewed; replacement becomes visible atomically. Corrections
-to Statkeeper-controlled values originate in the ledger, not the League manual-points UI.
+publication state and the command receipt before commit. All partial failures before commit
+roll back the entire operation.
+
+[Republication](decisions/0036-correct-published-statkeeper-revisions.md) verifies the locked
+targets against the previous Publication and the newly verified basis. Published values and
+evidence stay visible during review and change together at commit. A discarded correction
+leaves the Publication unchanged. Manual entry remains closed.
 
 After commit, publication-scoped cache invalidation is independently retryable. Recovery replays
 the original receipt and cannot create another Publication, audit, value change, or mapping. A

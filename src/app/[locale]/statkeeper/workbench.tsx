@@ -13,7 +13,7 @@ import {CaptureVideo} from './video';
 export function StatkeeperWorkbenchScreen({initial, locale}: {initial: StatkeeperWorkbench; locale: 'en' | 'fr'}) {
   const [data, setData] = useState(initial);
   return data.session
-    ? <Capture key={data.session.id} data={data} setData={setData} locale={locale}/>
+    ? <Capture key={data.session.workingRevisionId} data={data} setData={setData} locale={locale}/>
     : <Preflight data={data} setData={setData} locale={locale}/>;
 }
 
@@ -70,7 +70,8 @@ function useCommands(data: StatkeeperWorkbench, setData: (data: StatkeeperWorkbe
     // Snapshot once: retry never resamples the moving player or edited form.
     const request = JSON.parse(JSON.stringify(command)) as StatkeeperWorkbenchCommand;
     const publishing = request.type === 'publish_statkeeper_revision';
-    const retryMessage = t(publishing ? 'publicationPending' : 'retryable');
+    const correction = request.type === 'begin_statkeeper_correction' || request.type === 'discard_statkeeper_correction';
+    const retryMessage = t(publishing ? 'publicationPending' : correction ? 'correctionPending' : 'retryable');
     if (publishing && recoveryKey) {
       try { sessionStorage.setItem(recoveryKey, JSON.stringify(request)); }
       catch { inFlight.current = false; setMessage(t('storageUnavailable')); return; }
@@ -94,6 +95,9 @@ function useCommands(data: StatkeeperWorkbench, setData: (data: StatkeeperWorkbe
             player: data.participants.find((p) => p.rosterMembershipId === conflict.rosterMembershipId)?.displayName ?? t('unknown'),
             time: formatWorkbenchTime(conflict.evidenceTimestampMs)
           }) : response.rule.startsWith('authorization') ? t('accessChanged')
+            : response.rule === 'statkeeper.correction.state' || response.rule === 'statkeeper.correction.stale_publication' ? t('correctionChanged')
+            : response.rule === 'statkeeper.occurrence.void_reason' ? t('voidReasonRequired')
+            : response.rule === 'statkeeper.correction.reason' ? t('invalidCorrectionReason')
             : response.rule === 'statkeeper.publication.dnp_points' ? t('dnpPoints')
             : response.rule === 'statkeeper.publication.stale_lines' ? t('staleLines')
             : response.rule === 'statkeeper.coverage.stale' ? t('coverageStale')
@@ -251,7 +255,9 @@ function Capture({data, setData, locale}: Props) {
   function beginEdit(occurrence: WorkbenchOccurrence) {
     seek(occurrence.evidenceTimestampMs); setEdit(occurrence); setActionKey(occurrence.actionKey);
     setSelections(Object.fromEntries(occurrence.participantSelections.map((p) => [p.roleKey, p.playerId])));
-    const selected = occurrence.participantSelections[0]?.playerId ?? null; setSelectedPlayer(selected);
+    const primary = profile.captureActions.find(a => a.actionKey === occurrence.actionKey)?.participantSlots.find(slot => slot.primary);
+    const selected = occurrence.participantSelections.find(actor => actor.roleKey === primary?.roleKey)?.playerId ?? null;
+    setSelectedPlayer(selected);
     const team = appeared.find((p) => p.playerId === selected)?.seasonTeamId; if (team) setSelectedTeam(team);
     setPeriodKind(occurrence.period.kind); setPeriodOrdinal(String(occurrence.period.ordinal)); setClockState(occurrence.clock.state);
     setClockText(occurrence.clock.state === 'unavailable' ? '' : formatWorkbenchTime(occurrence.clock.remainingMs));
@@ -261,13 +267,15 @@ function Capture({data, setData, locale}: Props) {
   }
   const teamName = (id: string | null) => id === data.game.homeTeamId ? data.game.homeTeamName : id === data.game.awayTeamId ? data.game.awayTeamName : t('unknown');
   const selectedPlayerTeam = appeared.find((p) => p.playerId === selectedPlayer)?.seasonTeamId;
-  const actionAvailable = (availability: string) => availability === 'either' || Boolean(openTeam && selectedPlayerTeam
+  // An edit may reverse the play's own automatic switch. The server validates its historical possession.
+  const actionAvailable = (availability: string) => Boolean(edit) || availability === 'either' || Boolean(openTeam && selectedPlayerTeam
     && ((availability === 'offense') === (selectedPlayerTeam === openTeam)));
 
   return <section>
     <h2>{data.game.homeTeamName} {data.game.homeScore}–{data.game.awayScore} {data.game.awayTeamName}</h2>
     <p>{t(session.status)} · {t('profileVersion')} {data.profileVersionNumber}</p>
     {commands.feedback}{inputError ? <p role="alert">{inputError}</p> : null}
+    <CorrectionControls session={session} locked={commands.locked} dispatch={commands.dispatch}/>
     <div className="sk-grid"><section className="sk-panel">
       <CaptureVideo videoId={session.videoId} initialMs={initialPosition} onController={onController}/>
       {!videoReady ? <p role="alert">{t('videoUnavailable')} <a href={`https://www.youtube.com/watch?v=${encodeURIComponent(session.videoId)}&t=${Math.floor(videoMs / 1000)}s`} target="_blank" rel="noreferrer">{t('openYouTube')}</a></p> : null}
@@ -310,12 +318,69 @@ function Capture({data, setData, locale}: Props) {
       {session.occurrences.map((o) => <tr key={o.revisionId}><td><button disabled={!videoReady} onClick={() => seek(o.evidenceTimestampMs)}>{formatWorkbenchTime(o.evidenceTimestampMs)}</button></td>
         <td>{o.participantSelections.map((a) => data.participants.find((p) => p.playerId === a.playerId)?.displayName).join(', ')}</td>
         <td>{profile.captureActions.find((a) => a.actionKey === o.actionKey)?.label[locale] ?? t('unknown')}</td><td>{t(o.disposition)} · {t('revision')} {o.revisionNumber}</td>
-        <td><button disabled={locked || !o.actionKey} onClick={() => beginEdit(o)}>{t('edit')}</button>{' '}<button disabled={locked || o.disposition === 'void'} onClick={() => {if (window.confirm(t('confirmVoid'))) commands.dispatch({type: 'void_statkeeper_occurrence', ...base(), occurrenceId: o.occurrenceId, expectedOccurrenceRevisionId: o.revisionId});}}>{t('void')}</button></td></tr>)}
+        <td><button disabled={locked || !o.actionKey} onClick={() => beginEdit(o)}>{t('edit')}</button>{' '}
+          <VoidControls occurrence={o} locked={locked} onVoid={(reason) => commands.dispatch({
+            type: 'void_statkeeper_occurrence', ...base(), occurrenceId: o.occurrenceId,
+            expectedOccurrenceRevisionId: o.revisionId, reason
+          })}/>
+        </td></tr>)}
     </tbody></table></div></section>
     {['capturing', 'in_review'].includes(session.status) &&
       <ParticipationEditor key={session.ledgerVersion} data={data} locked={locked} dispatch={commands.dispatch}/>}
     <Review key={JSON.stringify([session.coverage, session.verification])} data={data} locale={locale} locked={locked} dispatch={commands.dispatch}/>
   </section>;
+}
+
+function CorrectionControls({session, locked, dispatch}: {
+  session: NonNullable<StatkeeperWorkbench['session']>; locked: boolean; dispatch: (command: StatkeeperWorkbenchCommand) => void;
+}) {
+  const t = useTranslations('Statkeeper');
+  const [reason, setReason] = useState('');
+  const expectedPublicationId = session.publicationId;
+  if (!expectedPublicationId) return null;
+  const target = {captureSessionId: session.id, expectedLedgerVersion: session.ledgerVersion, expectedPublicationId};
+  if (session.status === 'published') {
+    return <section className="sk-panel">
+      <p>{t('beginCorrectionHelp')}</p>
+      <form className="sk-row" onSubmit={(event) => {
+        event.preventDefault();
+        if (!locked) dispatch({type: 'begin_statkeeper_correction', ...target, commandId: crypto.randomUUID(), reason: reason.trim() || null});
+      }}>
+        <label>{t('correctionReason')}<input disabled={locked} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)}/></label>
+        <button type="submit" disabled={locked}>{t('beginCorrection')}</button>
+      </form>
+    </section>;
+  }
+  if (session.status !== 'in_review' && session.status !== 'verified') return null;
+  return <section className="sk-panel">
+    <p>{t('correctionInProgress')}</p>
+    <button type="button" disabled={locked} onClick={() => {
+      if (window.confirm(t('confirmDiscard'))) {
+        dispatch({type: 'discard_statkeeper_correction', ...target, commandId: crypto.randomUUID()});
+      }
+    }}>{t('discardCorrection')}</button>
+  </section>;
+}
+
+function VoidControls({occurrence, locked, onVoid}: {
+  occurrence: WorkbenchOccurrence; locked: boolean; onVoid: (reason: string | null) => void;
+}) {
+  const t = useTranslations('Statkeeper');
+  const [reason, setReason] = useState<string | null>(null);
+  if (reason === null) {
+    return <button type="button" disabled={locked || occurrence.disposition === 'void'} onClick={() => {
+      if (occurrence.publishedEvidence) setReason('');
+      else if (window.confirm(t('confirmVoid'))) onVoid(null);
+    }}>{t('voidAction')}</button>;
+  }
+  return <form onSubmit={(event) => {
+    event.preventDefault();
+    if (!locked && reason.trim()) onVoid(reason.trim());
+  }}>
+    <label>{t('voidReason')}<input disabled={locked} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} required/></label>
+    <button type="submit" disabled={locked || !reason.trim()}>{t('confirmPublishedVoid')}</button>
+    <button type="button" disabled={locked} onClick={() => setReason(null)}>{t('cancel')}</button>
+  </form>;
 }
 
 function ParticipationEditor({data, locked, dispatch}: {
@@ -382,7 +447,7 @@ function Review({data, locale, locked, dispatch}: {data: StatkeeperWorkbench; lo
         onClick={() => dispatch({type: 'verify_statkeeper_revision', commandId: crypto.randomUUID(),
           captureSessionId: session.id, expectedLedgerVersion: session.ledgerVersion})}>{t('verifyRevision')}</button>}
     {verified && <fieldset disabled={locked}><legend>{t('publication')}</legend>
-      <p>{t('publicationHelp')}</p>
+      <p>{t(session.publicationId ? 'republicationHelp' : 'publicationHelp')}</p>
       {mismatch && <>
         <label><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)}/>{t('acceptDiscrepancy')}</label>
         <label>{t('discrepancyReason')}<input value={reason} onChange={e => setReason(e.target.value)} required/></label>
@@ -392,7 +457,7 @@ function Review({data, locale, locked, dispatch}: {data: StatkeeperWorkbench; lo
         expectedLedgerVersion: session.ledgerVersion, expectedLedgerBasisHash: verified.ledgerBasisHash,
         expectedProjectionHash: verified.projectionHash, acceptDiscrepancy: mismatch && accepted,
         reason: mismatch ? reason.trim() : null
-      })}>{t('publishRevision')}</button>
+      })}>{t(session.publicationId ? 'publishCorrection' : 'publishRevision')}</button>
     </fieldset>}
   </section>;
 }

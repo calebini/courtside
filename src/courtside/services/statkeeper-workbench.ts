@@ -11,14 +11,18 @@ import type {ReviewStatkeeperCommand} from './review-statkeeper-session';
 import type {SaveStatkeeperProgressCommand, StatkeeperProgress} from './save-statkeeper-progress';
 import type {StartStatkeeperSessionCommand} from './start-statkeeper-session';
 import type {PublishStatkeeperCommand} from './publish-statkeeper-revision';
+import type {ManageStatkeeperCorrectionCommand} from './manage-statkeeper-correction';
 
 // The selected Game is bound separately by the server action.
-type BrowserCommand<T> = T extends {type: 'verify_statkeeper_revision' | 'publish_statkeeper_revision'} ? Omit<T, 'actorAccountId' | 'gameId'>
+type BrowserCommand<T> = T extends {type: 'verify_statkeeper_revision' | 'publish_statkeeper_revision' | ManageStatkeeperCorrectionCommand['type']}
+  ? Omit<T, 'actorAccountId' | 'gameId'>
   : T extends unknown ? Omit<T, 'actorAccountId'> : never;
 export type StatkeeperWorkbenchCommand = BrowserCommand<RecordStatkeeperOccurrenceCommand | CorrectStatkeeperOccurrenceCommand
-  | ReplaceStatkeeperParticipationCommand | SetStatkeeperPossessionCommand | ReviewStatkeeperCommand | PublishStatkeeperCommand | SaveStatkeeperProgressCommand | StartStatkeeperSessionCommand>;
+  | ReplaceStatkeeperParticipationCommand | SetStatkeeperPossessionCommand | ReviewStatkeeperCommand | PublishStatkeeperCommand
+  | ManageStatkeeperCorrectionCommand | SaveStatkeeperProgressCommand | StartStatkeeperSessionCommand>;
 export interface WorkbenchOccurrence {
   occurrenceId: string; revisionId: string; revisionNumber: number; disposition: 'active' | 'void'; actionKey: string | null;
+  publishedEvidence: boolean;
   evidenceTimestampMs: number; evidenceWindow: StatkeeperEvidenceWindow | null; period: StatkeeperPeriod; clock: StatkeeperClockAnnotation;
   participantSelections: {roleKey: string; playerId: string}[]; operatorNote: string | null;
 }
@@ -30,6 +34,7 @@ export interface StatkeeperWorkbench {
   session: null | {
     id: string; status: string; ledgerVersion: number; progressVersion: number; progress: StatkeeperProgress; videoId: string;
     recoveryKey: string;
+    workingRevisionId: string;
     publicationId: string | null;
     verification: {ledgerBasisHash: string; projectionHash: string} | null;
     possession: readonly StatkeeperPossessionSequence[]; previousPossession: readonly StatkeeperPossessionSequence[] | null;
