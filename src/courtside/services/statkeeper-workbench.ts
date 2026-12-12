@@ -10,12 +10,13 @@ import type {ParticipationConflict, ReplaceStatkeeperParticipationCommand} from 
 import type {ReviewStatkeeperCommand} from './review-statkeeper-session';
 import type {SaveStatkeeperProgressCommand, StatkeeperProgress} from './save-statkeeper-progress';
 import type {StartStatkeeperSessionCommand} from './start-statkeeper-session';
+import type {PublishStatkeeperCommand} from './publish-statkeeper-revision';
 
-// The selected Game is bound separately by the verification action.
-type BrowserCommand<T> = T extends {type: 'verify_statkeeper_revision'} ? Omit<T, 'actorAccountId' | 'gameId'>
+// The selected Game is bound separately by the server action.
+type BrowserCommand<T> = T extends {type: 'verify_statkeeper_revision' | 'publish_statkeeper_revision'} ? Omit<T, 'actorAccountId' | 'gameId'>
   : T extends unknown ? Omit<T, 'actorAccountId'> : never;
 export type StatkeeperWorkbenchCommand = BrowserCommand<RecordStatkeeperOccurrenceCommand | CorrectStatkeeperOccurrenceCommand
-  | ReplaceStatkeeperParticipationCommand | SetStatkeeperPossessionCommand | ReviewStatkeeperCommand | SaveStatkeeperProgressCommand | StartStatkeeperSessionCommand>;
+  | ReplaceStatkeeperParticipationCommand | SetStatkeeperPossessionCommand | ReviewStatkeeperCommand | PublishStatkeeperCommand | SaveStatkeeperProgressCommand | StartStatkeeperSessionCommand>;
 export interface WorkbenchOccurrence {
   occurrenceId: string; revisionId: string; revisionNumber: number; disposition: 'active' | 'void'; actionKey: string | null;
   evidenceTimestampMs: number; evidenceWindow: StatkeeperEvidenceWindow | null; period: StatkeeperPeriod; clock: StatkeeperClockAnnotation;
@@ -28,10 +29,13 @@ export interface StatkeeperWorkbench {
   participants: {rosterMembershipId: string; playerId: string; displayName: string; seasonTeamId: string; participationStatus: 'appeared' | 'did_not_play'}[];
   session: null | {
     id: string; status: string; ledgerVersion: number; progressVersion: number; progress: StatkeeperProgress; videoId: string;
+    recoveryKey: string;
+    publicationId: string | null;
+    verification: {ledgerBasisHash: string; projectionHash: string} | null;
     possession: readonly StatkeeperPossessionSequence[]; previousPossession: readonly StatkeeperPossessionSequence[] | null;
     occurrences: WorkbenchOccurrence[]; coverage: readonly StatkeeperCoverageDeclaration[];
     preview: Pick<ReturnType<typeof projectStatkeeperRevision>, 'playerLines' | 'teams' | 'warnings' | 'coverageStale' | 'readyForVerification' | 'discrepancyAcceptanceRequired'>;
   };
 }
-export type WorkbenchActionResponse = {status: 'accepted'; data: StatkeeperWorkbench | null; commandId: string}
-  | {status: 'rejected'; rule: string; currentLedgerVersion?: number; participationConflict?: ParticipationConflict} | {status: 'retryable'};
+export type WorkbenchActionResponse = {status: 'accepted'; data: StatkeeperWorkbench | null; commandId: string; publicationId?: string}
+  | {status: 'rejected'; rule: string; currentLedgerVersion?: number; participationConflict?: ParticipationConflict} | {status: 'retryable'; commandId?: string};

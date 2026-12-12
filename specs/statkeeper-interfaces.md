@@ -2,7 +2,7 @@
 
 - Status: proposed
 - Spec version: 0.1.0
-- Last updated: 2026-12-08
+- Last updated: 2026-12-12
 - Scope: step-2 design; no runtime extraction or new deployment
 
 ## Authority and Delivery Status
@@ -24,8 +24,8 @@ There are two distinct delivery classes:
 
 - **Existing workflow:** these services and adapters already support capture. A slice can adopt
   individual operations as it changes the corresponding workflow.
-- **Future delivery:** publication and member evidence contracts already required by the delivery
-  spec. Their respective delivery slices introduce the operations below.
+- **Future delivery:** Member evidence navigation and replacement publication will introduce
+  their remaining operations with their first callers.
 
 | ID | Interface | Provider → consumer | Class |
 | --- | --- | --- | --- |
@@ -34,7 +34,7 @@ There are two distinct delivery classes:
 | SI-03 | Profile versions and active selection | Statkeeper profile semantics + League selection → capture and member presentation | Existing workflow; generic member consumption later |
 | SI-04 | Game Media and playback | Courtside Media/provider adapter → Statkeeper; published evidence later | Existing workflow; member evidence later |
 | SI-05 | Authorized Statkeeper facade | Statkeeper → application delivery | Existing workflow |
-| SI-06 | Transactional publication acceptance | League statistics → Statkeeper orchestration | Future delivery |
+| SI-06 | Transactional publication acceptance | League statistics → Statkeeper orchestration | First publication delivered, replacement later |
 | SI-07 | Published evidence projection | League stat-line reads and Statkeeper publication reads → Courtside member statistics | Future delivery |
 
 ## Common Contract Rules
@@ -72,7 +72,7 @@ request and treat it as authoritative on a later write merely because it came fr
 Preserve current command-specific lock ordering. Session start serializes command handling, locks
 the Game, and coordinates League profile selection in the same transaction. Profile activation
 serializes by League. Material capture uses session/head locks; progress retains its separate
-version and does not advance the ledger. Future publication follows the delivery contract's
+version and does not advance the ledger. Publication follows the delivery contract's
 command → session → Game → affected stat-line lock sequence, with deterministic line ordering.
 
 ### Receipts and outcomes
@@ -90,7 +90,7 @@ ID alone to retrieve another actor's data. New reads and writes require current 
 
 Distinguish definite domain rejection from unknown transport/commit outcome. Once accepted, failure
 to refresh a read model cannot turn the command into a rejection. The workbench keeps the same
-command identity and captured timestamp for uncertain retries. Future publication also preserves
+command identity and captured timestamp for uncertain retries. Publication also preserves
 the stronger recovery procedure in the delivery spec: canonical session/receipt reconciliation,
 original-command retry, and independently idempotent cache invalidation by Publication identity.
 
@@ -120,7 +120,7 @@ this design does not add capture-only/reviewer-only roles or a new member-access
 
 ## SI-02 — Competition Context
 
-**Owner:** League. **Consumer:** Statkeeper preflight, queue, review, and future publication.
+**Owner:** League. **Consumer:** Statkeeper preflight, queue, review, and publication.
 
 Within an authorized read or write scope, expose:
 
@@ -131,7 +131,7 @@ Within an authorized read or write scope, expose:
 - `readCompletedGame(gameId)` → `CaptureGameContext` or absent. Only anchored `final`/`forfeit` Games
   qualify; unavailable/not-eligible targets cannot start capture.
 - `lockCompletedGame(gameId)` → the same context under the required Game write lock, revalidated
-  at command execution; used by preflight and future publication.
+  at command execution; used by preflight and publication.
 
 `CaptureGameContext` contains Game/League/Season IDs, phase, terminal status, competition eligibility
 anchor, home/away Season Team IDs, and authoritative home/away scores. Presentation data includes
@@ -241,7 +241,7 @@ The initial `executeCaptureCommand` allowlist is exactly the implemented workflo
 `start_statkeeper_session`, `record_statkeeper_occurrence`, `revise_statkeeper_occurrence`,
 `void_statkeeper_occurrence`, `set_statkeeper_possession`, `save_statkeeper_progress`,
 `replace_statkeeper_participation`, `submit_statkeeper_for_review`, `replace_statkeeper_coverage`,
-and `verify_statkeeper_revision`.
+`verify_statkeeper_revision`, and `publish_statkeeper_revision`.
 
 Reuse command/result types from the corresponding services, removing actor identity from delivery
 inputs and injecting it server-side. Retain the current Game-to-session binding check. Commands
@@ -273,15 +273,15 @@ foundation `record_statkeeper_ledger_occurrence` operation remains internal and 
 allowlist because it is not the authorized action-expansion boundary.
 
 The operator DTO may include operator notes and working occurrences, but not private competing-actor
-identity. Never use it for member evidence. Publication,
-post-publication working-revision commands, and abandonment are not added to the runtime facade
+identity. Never use it for member evidence. Post-publication working-revision
+commands and abandonment are not added to the runtime facade
 until their own delivery slices implement and test the authoritative contracts.
 
-## SI-06 — Transactional Publication Acceptance (Future Delivery)
+## SI-06 — Transactional Publication Acceptance
 
 **Orchestrator:** Statkeeper. **Acceptance owner:** League statistics. **Scope:** one write transaction.
 
-The future `publish_statkeeper_revision` input remains the delivery-spec command: command/session
+The `publish_statkeeper_revision` input remains the delivery-spec command: command/session
 IDs, expected ledger version, expected verified ledger-basis and projection hashes, discrepancy
 acceptance and optional reason, plus server-resolved actor. It is not a request to submit arbitrary
 player totals or a browser-generated publication package.
@@ -318,8 +318,8 @@ conflicts. It reuses existing Player/Game line identities, creates missing appea
 appends required stat-line audits. Mapping and resulting value identities are persisted together.
 The locked targets supply the current state for comparison with the saved expectations.
 
-The current points-first schema/service is not an implementation of this collaborator. The generic
-values/source-provenance migration and tests are prerequisites. Preserve the specified first-
+First publication uses the generic values and source provenance from
+[Decision 0033](decisions/0033-persist-generic-player-stat-values.md). Preserve the specified first-
 publication conversion: known manual values on DNP lines conflict; retained unknown DNP history
 does not become appearance; converted lines clear legacy points in favor of the semantic-role
 value. Direct manual-points writes are rejected for a Statkeeper-controlled Game only once the
@@ -401,7 +401,7 @@ already exist. Existing Statkeeper tests remain preservation evidence.
 | SI-04 | Matching Media identity reused, conflicting timeline rejected; registration/start rollback together; automatic timestamp survives lost-ack retry; unavailable player does not invent time. |
 | SI-05 | English/French action identities, compound capture, reversible possession, corrections, resume, stale handling, and accepted-with-failed-refresh behavior preserved. |
 | Transaction composition | All participating ports use the same connection/scope; no nested independent commits; failed writes preserve complete state; repeatable-read composition stays consistent. |
-| SI-06, later | Manual conversion/DNP conflict, no direct post-publication manual edit, stale verified basis, a line edited or created between verification and publication, full rollback, immutable replacement, and post-commit recovery exercised. |
+| SI-06 | Manual conversion/DNP conflict, no direct post-publication manual edit, stale verified basis, a line edited or created between verification and publication, full rollback and post-commit recovery exercised. Test immutable replacement with published corrections. |
 | SI-07, later | A key visible only on the Game log yields evidence there and an inaccessible result on the box score, and vice versa. Hidden keys yield neither value nor evidence. Working corrections preserve the published revision, zero/partial/manual cases stay distinct, stale publications prompt refresh, and unavailable video and private fields follow the member-read rules. |
 | Identity preservation | Canonical fixture bytes/hashes and projector identity unchanged by extraction; receipt replay does not depend on file location or new facade naming. |
 

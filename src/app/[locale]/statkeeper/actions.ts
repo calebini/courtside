@@ -1,5 +1,8 @@
 'use server';
 
+import {revalidatePath} from 'next/cache';
+import {PostgresStatkeeperPublicationStore} from '@/courtside/adapters/postgres/statkeeper-publication-store';
+import {createStatkeeperPublicationService, PublicationRejected} from '@/courtside/services/publish-statkeeper-revision';
 import {RuleViolation} from '@/courtside/core/errors';
 import {loadStatkeeperWorkbench} from '@/courtside/adapters/postgres/statkeeper-workbench-store';
 import {PostgresStatkeeperPreflightStore} from '@/courtside/adapters/postgres/statkeeper-preflight-store';
@@ -30,10 +33,16 @@ export async function reloadStatkeeperWorkbench(gameId: string) {
 
 export async function executeStatkeeperAction(gameId: string, raw: StatkeeperWorkbenchCommand): Promise<WorkbenchActionResponse> {
   const {pool, account} = await statkeeperActor();
+  if (!account && raw?.type === 'publish_statkeeper_revision') return {status: 'retryable', commandId: raw.commandId};
   if (!account) return {status: 'rejected', rule: 'authorization.statkeeper_or_league_admin_required'};
   if (!validId(gameId) || !raw || !validId(raw.commandId)) return {status: 'rejected', rule: 'statkeeper.command.invalid'};
+  let publicationId: string | undefined;
   try {
-    if (raw.type === 'start_statkeeper_session') {
+    if (raw.type === 'publish_statkeeper_revision') {
+      const result = await createStatkeeperPublicationService(new PostgresStatkeeperPublicationStore(pool))(
+        {...raw, gameId, actorAccountId: account.id});
+      publicationId = result.publicationId;
+    } else if (raw.type === 'start_statkeeper_session') {
       await loadStatkeeperWorkbench(pool, account.id, gameId);
       if (raw.gameId !== gameId || !raw.confirmedProfileVersionId || !Array.isArray(raw.confirmedRosterMembershipIds)) throw new RuleViolation('statkeeper.session.preflight_changed', 'Confirm preflight');
       await createStatkeeperSessionStartService(new PostgresStatkeeperPreflightStore(pool))({...raw, actorAccountId: account.id});
@@ -57,6 +66,11 @@ export async function executeStatkeeperAction(gameId: string, raw: StatkeeperWor
       }
     }
   } catch (error) {
+    if (raw.type === 'publish_statkeeper_revision') {
+      if (error instanceof PublicationRejected) return {status: 'rejected', rule: error.report.violatedRule,
+        currentLedgerVersion: error.report.currentLedgerVersion};
+      return {status: 'retryable', commandId: raw.commandId};
+    }
     if (error instanceof StaleParticipation) return {status: 'rejected', rule: error.rule, currentLedgerVersion: error.currentLedgerVersion};
     if (error instanceof ParticipationInUse) return {status: 'rejected', rule: error.rule, participationConflict: error.conflict};
     if (error instanceof RuleViolation) return {status: 'rejected', rule: error.rule};
@@ -67,8 +81,16 @@ export async function executeStatkeeperAction(gameId: string, raw: StatkeeperWor
     if (error instanceof TypeError) return {status: 'rejected', rule: 'statkeeper.command.invalid'};
     return {status: 'retryable'};
   }
+  if (publicationId) {
+    // Replayed receipts repeat only this idempotent invalidation, never publication writes.
+    try {
+      revalidatePath('/[locale]/stats', 'page');
+      revalidatePath('/[locale]/admin/games', 'page');
+      revalidatePath('/[locale]/statkeeper', 'page');
+    } catch { return {status: 'retryable', commandId: raw.commandId}; }
+  }
   // A failed follow-up read cannot turn an acknowledged commit into a rejected command.
   let data = null;
   try { data = await loadStatkeeperWorkbench(pool, account.id, gameId); } catch { /* UI requests a refresh before further writes. */ }
-  return {status: 'accepted', commandId: raw.commandId, data};
+  return {status: 'accepted', commandId: raw.commandId, data, ...(publicationId ? {publicationId} : {})};
 }

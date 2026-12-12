@@ -2,6 +2,9 @@ import {readFile} from 'node:fs/promises';
 import type {Pool} from 'pg';
 import {afterAll, beforeAll, beforeEach, describe, expect, it} from 'vitest';
 
+import {createStatkeeperPublicationService} from '@/courtside/services/publish-statkeeper-revision';
+import {PostgresStatkeeperPublicationStore} from '@/courtside/adapters/postgres/statkeeper-publication-store';
+import {loadStatkeeperWorkbench} from '@/courtside/adapters/postgres/statkeeper-workbench-store';
 import {PostgresStatkeeperPreflightStore} from '@/courtside/adapters/postgres/statkeeper-preflight-store';
 import {PostgresStatkeeperOccurrenceStore} from '@/courtside/adapters/postgres/statkeeper-occurrence-store';
 import {PostgresStatkeeperReviewStore} from '@/courtside/adapters/postgres/statkeeper-review-store';
@@ -186,6 +189,9 @@ describeWithDatabase('PostgreSQL points-first Player Stat Lines', () => {
       await client.query(`
         drop trigger player_stat_lines_value_set on player_stat_lines;
         drop function enforce_player_stat_line_values();
+        drop table statkeeper_published_contributions;
+        alter table statkeeper_capture_sessions drop column latest_publication_id, drop column latest_published_revision_id;
+        drop table statkeeper_publications;
         drop table player_stat_values;
         drop function enforce_player_stat_value_basis();
         alter table player_stat_lines drop column source_kind, drop column publication_id,
@@ -220,9 +226,8 @@ describeWithDatabase('PostgreSQL points-first Player Stat Lines', () => {
     expect(edit.lines).toMatchObject([{id: accepted.lines[1]!.id, points: 7, version: 2}]);
   });
 
-  async function verifiedSession() {
+  async function verifiedSession(definition = projectionBasis().profile.definition) {
     const preflight = new PostgresStatkeeperPreflightStore(pool);
-    const definition = projectionBasis().profile.definition;
     await createStatkeeperProfileActivationService(preflight)({
       type: 'activate_statkeeper_profile', commandId: nextId(), actorAccountId: ids.admin,
       leagueId: ids.league, expectedCurrentProfileVersionId: null,
@@ -249,6 +254,32 @@ describeWithDatabase('PostgreSQL points-first Player Stat Lines', () => {
       gameId: ids.game, expectedLedgerVersion: 4});
     return {...session, verifiedVersion: result.ledgerVersion};
   }
+
+  it.each([[true, false], [false, true], [false, false]])(
+    'reads a custom player_points key only on enabled surfaces (box %s, log %s)', async (showOnBoxScore, showOnMemberGameLog) => {
+      const definition = projectionBasis().profile.definition;
+      await verifiedSession({...definition,
+        projectedStatistics: definition.projectedStatistics.map(s => s.semanticRole === 'player_points'
+          ? {...s, statKey: 'marques', showOnBoxScore, showOnMemberGameLog} : s),
+        statisticalEvents: definition.statisticalEvents.map(e => ({...e, outcomes: e.outcomes.map(o => ({...o,
+          contributions: o.contributions.map(c => c.statKey === 'points' ? {...c, statKey: 'marques'} : c)
+        }))}))
+      });
+      const {session} = await loadStatkeeperWorkbench(pool, ids.admin, ids.game);
+      await createStatkeeperPublicationService(new PostgresStatkeeperPublicationStore(pool))({
+        type: 'publish_statkeeper_revision', commandId: nextId(), gameId: ids.game, actorAccountId: ids.admin,
+        captureSessionId: session!.id, expectedLedgerVersion: session!.ledgerVersion,
+        expectedLedgerBasisHash: session!.verification!.ledgerBasisHash, expectedProjectionHash: session!.verification!.projectionHash,
+        acceptDiscrepancy: true, reason: 'Missing video'
+      });
+      const season = (await new PostgresMemberStatisticsStore(pool).load(ids.admin, ids.season)).selectedSeason!;
+      const box = season.completedGames[0]!.homePlayers[0]!;
+      const log = season.players.find(player => player.id === ids.playerA)!.gameLog[0]!;
+      expect(box.points).toBe(showOnBoxScore ? 2 : null);
+      expect(log.points).toBe(showOnMemberGameLog ? 2 : null);
+      expect(Boolean(box.partialPoints)).toBe(showOnBoxScore);
+      expect(Boolean(log.partialPoints)).toBe(showOnMemberGameLog);
+    });
 
   it('stores the pinned profile values on the original line and protects the whole Game after ownership changes', async () => {
     const record = service();

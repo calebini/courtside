@@ -91,8 +91,13 @@ Set possession and the visible basketball clock, select a Player, then an action
 ask for their remaining participants. The player supplies video time automatically; the basketball
 clock is separate and must be updated by the operator. History entries seek the video and expose
 revision/void controls. Possession dependency conflicts may require an explicit possession undo
-before a correction can be accepted. Coverage controls produce provisional totals, not published
-member statistics. Resume context saves every 15 seconds when valid; use **Save resume position**
+before a correction can be accepted. Review coverage and select **Verify revision** to freeze the
+reviewed basis. **Publish revision** updates member points and closes manual entry for that Game.
+When the scores differ, accept the discrepancy and explain the gap to publish partial subtotals.
+If confirmation is lost, use **Check publication** in the same tab, even after reloading. The
+original command is reconciled before any write. Published sessions are read-only.
+
+Resume context saves every 15 seconds when valid. Use **Save resume position**
 before leaving. If a save outcome is uncertain, use **Retry same request** before navigating away.
 This is not offline capture; forcibly closing a page can lose unacknowledged input.
 

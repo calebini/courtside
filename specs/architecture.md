@@ -24,13 +24,13 @@ The accepted [Statkeeper/League ownership decision](decisions/0030-separate-stat
 separates capture/review from competition operations without separating deployment or persistence.
 Statkeeper owns profile semantics and capture evidence; League administration controls active-profile
 selection, Courtside Media owns stable media identity, and League statistics owns authoritative
-stat-line acceptance. Future publication remains a single atomic transaction coordinated by
+stat-line acceptance. First publication uses a single atomic transaction coordinated by
 Statkeeper across those responsibilities. Current identity/access, audit, receipt, and transaction
 infrastructure remain shared; no raw internal ledger-append entry point becomes public.
 
 Statkeeper runs inside Courtside and uses its Game, Player, roster and authorization records.
 Each delivery slice adopts the [internal interface operations](statkeeper-interfaces.md) its
-workflow needs. Publication and member evidence navigation introduce their operations when delivered.
+workflow needs. First publication uses SI-06. Member evidence navigation will introduce SI-07.
 
 Authoritative server-side mutations use `node-postgres` with parameterized SQL and an explicitly checked-out client for the full transaction. Runtime connections use a bounded pool configured by the PostgreSQL adapter. Supabase Data API calls are not combined to approximate an authoritative transaction, and PostgreSQL RPC functions are not used as a parallel application-service layer in this slice.
 
@@ -64,7 +64,7 @@ Standings are calculated projections and are not stored as editable rows. This s
 Domain, lifecycle, authorization, and idempotency failures roll back the transaction. Rejections identify the entity, current state or condition, requested mutation, actor, violated rule, and that authoritative state was preserved. Infrastructure failures before commit roll back the transaction and are reported as operational failures.
 
 A cache or response failure after commit preserves the committed records.
-For future Statkeeper publication specifically, reconcile an uncertain acknowledgement against the
+For Statkeeper publication, reconcile an uncertain acknowledgement against the
 original command receipt and canonical Capture Session. Retry cache invalidation independently by
 Publication ID as specified in the
 [publication command](statkeeper-initial-delivery.md#publication-command).

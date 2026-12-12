@@ -20,5 +20,5 @@ requires reviewed complete or partial values under the [delivery contract](../st
 
 The first committed publication source closes manual entry for the entire Game. Verification
 alone keeps manual entry available. Existing accepted manual commands retain receipt replay.
-The future publication transaction owns creation of the source alongside the snapshot, line
-changes, contribution mappings, audits and receipt under [SI-06](../statkeeper-interfaces.md#si-06--transactional-publication-acceptance-future-delivery).
+The publication transaction owns creation of the source alongside the snapshot, line
+changes, contribution mappings, audits and receipt under [SI-06](../statkeeper-interfaces.md#si-06--transactional-publication-acceptance).

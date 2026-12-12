@@ -107,7 +107,7 @@ export default async function MemberStatisticsPage({
         <thead><tr><th scope="col">{t('player')}</th><th scope="col">{t('points')}</th><th scope="col">{t('status')}</th></tr></thead>
         <tbody>{entries.map((entry) => <tr key={entry.rosterMembershipId}>
           <th scope="row"><Link href={statsHref(locale, {...commonQuery, player: entry.playerId, game: selectedGame?.id})}>{entry.playerName}</Link></th>
-          <td>{entry.points ?? '—'}</td>
+          <td>{entry.points ?? '—'}{entry.partialPoints && ` · ${t('partialPoints')}`}</td>
           <td>{entry.points === null ? t('notRecorded') : t(entry.verificationStatus === 'confirmed' ? 'confirmed' : 'provisional')}</td>
         </tr>)}</tbody>
       </table>
@@ -161,7 +161,7 @@ export default async function MemberStatisticsPage({
         <p className="panel-kicker">{t('playerSummary')}</p><h2>{selectedPlayer.displayName}</h2><p>{t('seasonTeams')}: <strong>{selectedPlayer.teamNames.join(' · ')}</strong></p>
         <dl className="player-stat-metrics"><div><dt>{t('totalPoints')}</dt><dd>{selectedPlayer.leaderboard?.confirmedTotalPoints ?? '—'}</dd></div><div><dt>{t('recordedGames')}</dt><dd>{selectedPlayer.leaderboard?.confirmedRecordedPointsGames ?? '—'}</dd></div><div><dt>{t('average')}</dt><dd>{selectedPlayer.leaderboard ? averageFormatter.format(selectedPlayer.leaderboard.pointsPerRecordedPointsGame) : '—'}</dd></div></dl>
         <h3>{t('gameLog')}</h3><p className="field-help">{t('gameLogNote')}</p>
-        {selectedPlayer.gameLog.length === 0 ? <p className="empty-copy">{t('noGameLog')}</p> : <div className="table-wrap"><table><thead><tr><th scope="col">{t('opponent')}</th><th scope="col">{t('result')}</th><th scope="col">{t('points')}</th><th scope="col">{t('status')}</th></tr></thead><tbody>{selectedPlayer.gameLog.map((entry) => <tr key={entry.gameId}><th scope="row"><Link href={statsHref(locale, {season: season.id, player: selectedPlayer.id, game: entry.gameId})}>{entry.opponentTeamName}</Link></th><td>{entry.teamScore}–{entry.opponentScore}</td><td>{entry.points ?? '—'}</td><td>{entry.points === null ? t('notRecorded') : t(entry.verificationStatus === 'confirmed' ? 'confirmed' : 'provisional')}</td></tr>)}</tbody></table></div>}
+        {selectedPlayer.gameLog.length === 0 ? <p className="empty-copy">{t('noGameLog')}</p> : <div className="table-wrap"><table><thead><tr><th scope="col">{t('opponent')}</th><th scope="col">{t('result')}</th><th scope="col">{t('points')}</th><th scope="col">{t('status')}</th></tr></thead><tbody>{selectedPlayer.gameLog.map((entry) => <tr key={entry.gameId}><th scope="row"><Link href={statsHref(locale, {season: season.id, player: selectedPlayer.id, game: entry.gameId})}>{entry.opponentTeamName}</Link></th><td>{entry.teamScore}–{entry.opponentScore}</td><td>{entry.points ?? '—'}{entry.partialPoints && ` · ${t('partialPoints')}`}</td><td>{entry.points === null ? t('notRecorded') : t(entry.verificationStatus === 'confirmed' ? 'confirmed' : 'provisional')}</td></tr>)}</tbody></table></div>}
       </section> : null}
     </div>
   </main>;

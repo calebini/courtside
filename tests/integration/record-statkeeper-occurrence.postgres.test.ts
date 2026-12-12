@@ -3,6 +3,11 @@ import {readFile} from 'node:fs/promises';
 import type {Pool} from 'pg';
 import {afterAll, beforeAll, beforeEach, describe, expect, it} from 'vitest';
 
+import {PostgresStatkeeperPublicationStore} from '@/courtside/adapters/postgres/statkeeper-publication-store';
+import {createStatkeeperPublicationService} from '@/courtside/services/publish-statkeeper-revision';
+import {PostgresMemberStatisticsStore} from '@/courtside/adapters/postgres/member-statistics-store';
+import {PostgresPlayerPointsStore} from '@/courtside/adapters/postgres/player-points-store';
+import {createPlayerPointsService} from '@/courtside/services/manage-player-points';
 import {createPostgresPool} from '@/courtside/adapters/postgres/pool';
 import {PostgresStatkeeperOccurrenceStore} from '@/courtside/adapters/postgres/statkeeper-occurrence-store';
 import {PostgresStatkeeperOccurrenceCorrectionStore} from '@/courtside/adapters/postgres/statkeeper-occurrence-correction-store';
@@ -1045,6 +1050,157 @@ describeWithDatabase('PostgreSQL Statkeeper occurrence capture and possession co
   function verifyCommand(version: number) {
     return {...reviewCommand(version), type: 'verify_statkeeper_revision' as const, gameId: ids.game};
   }
+
+  async function publicationCommand(dnp = false) {
+    await service()(command(randomUUID()));
+    const review = createStatkeeperReviewService(new PostgresStatkeeperReviewStore(pool));
+    await review(reviewCommand(3));
+    if (dnp) await createStatkeeperParticipationService(new PostgresStatkeeperParticipationStore(pool))(
+      ids.game, participationCommand(4, [ids.membershipB]));
+    await review(coverageCommand(dnp ? 5 : 4));
+    await review(verifyCommand(dnp ? 6 : 5));
+    const verified = await preview();
+    return {...reviewCommand(verified.ledgerVersion), type: 'publish_statkeeper_revision' as const, gameId: ids.game,
+      expectedLedgerBasisHash: verified.ledgerBasisHash, expectedProjectionHash: verified.projectionHash,
+      acceptDiscrepancy: true, reason: '  Vidéo incomplète  '};
+  }
+  function publish() { return createStatkeeperPublicationService(new PostgresStatkeeperPublicationStore(pool)); }
+  async function manualLine(points: number | null, home = true) {
+    const id = randomUUID();
+    await pool.query(`insert into player_stat_lines (id, game_id, player_id, roster_membership_id, season_id, season_team_id,
+      points, created_at, updated_at) values ($1,$2,$3,$4,$5,$6,$7,now(),now())`, [id, ids.game, home ? ids.playerA : ids.playerB,
+      home ? ids.membershipA : ids.membershipB, ids.season, home ? ids.seasonTeamA : ids.seasonTeamB, points]);
+    return id;
+  }
+  async function publicationCounts() {
+    return (await pool.query(`select (select count(*)::int from statkeeper_publications) publications,
+      (select count(*)::int from statkeeper_publication_sources) sources,
+      (select count(*)::int from player_stat_lines) lines, (select count(*)::int from player_stat_values) as stats,
+      (select count(*)::int from statkeeper_published_contributions) mappings,
+      (select count(*)::int from audit_records) audits, (select count(*)::int from command_receipts) receipts`)).rows[0];
+  }
+
+  it('publishes exactly once, converts manual points, and reconciles a lost acknowledgement even after revocation', async () => {
+    const lineId = await manualLine(9);
+    const request = await publicationCommand();
+    const before = await publicationCounts();
+    const replies = await Promise.all([publish()(request), publish()(request)]);
+    const accepted = replies.find(reply => !reply.receiptReused)!;
+    expect(accepted).toMatchObject({ledgerVersion: 7, discrepancyAccepted: true, reason: 'Vidéo incomplète'});
+    expect(replies.find(reply => reply.receiptReused)).toEqual({...accepted, receiptReused: true});
+    const after = await publicationCounts();
+    expect(after).toEqual({publications: 1, sources: 1, lines: 2, stats: 2, mappings: 1,
+      audits: before.audits + 4, receipts: before.receipts + 1});
+    expect((await pool.query(`select id, version, points, source_kind, verification_status, publication_id
+      from player_stat_lines where player_id = $1`, [ids.playerA])).rows[0]).toEqual({id: lineId, version: 1, points: null,
+      source_kind: 'statkeeper', verification_status: 'confirmed', publication_id: accepted.publicationId});
+    expect((await pool.query(`select reason from audit_records where action = 'accept_statkeeper_discrepancy'`)).rows)
+      .toEqual([{reason: 'Vidéo incomplète'}]);
+    expect((await pool.query(`select r.occurrence_id, c.increment from statkeeper_published_contributions m
+      join statkeeper_statistical_events e on e.id = m.event_id join statkeeper_statistical_event_contributions c on c.event_id = e.id
+      join statkeeper_occurrence_revisions r on r.occurrence_revision_id = e.occurrence_revision_id`)).rows)
+      .toEqual([{occurrence_id: ids.occurrence, increment: '2'}]);
+    const workbench = await loadStatkeeperWorkbench(pool, ids.adminAccount, ids.game);
+    expect(workbench.session).toMatchObject({status: 'published', ledgerVersion: 7, publicationId: accepted.publicationId,
+      verification: null, preview: {coverageStale: false}});
+    const season = (await new PostgresMemberStatisticsStore(pool).load(ids.adminAccount, ids.season)).selectedSeason!;
+    expect(season.leaderboard).toEqual([]);
+    expect(season.completedGames[0]!.homePlayers[0]).toMatchObject({points: 2, partialPoints: true});
+    expect(season.players.find(p => p.id === ids.playerB)!.gameLog[0]).toMatchObject({points: 0, partialPoints: true});
+    await expect(createPlayerPointsService(new PostgresPlayerPointsStore(pool))({type: 'record_player_points',
+      commandId: randomUUID(), gameId: ids.game, actorAccountId: ids.adminAccount, verificationStatus: 'confirmed',
+      reason: null, entries: [{rosterMembershipId: ids.membershipA, points: 7}]}))
+      .rejects.toMatchObject({report: {violatedRule: 'player_stat_line.statkeeper_controlled'}});
+    await expect(pool.query('delete from statkeeper_published_contributions')).rejects.toThrow();
+    await expect(pool.query('delete from statkeeper_publications')).rejects.toThrow();
+    await pool.query('update league_statkeeper_assignments set revoked_at = now(), revoked_by_account_id = $1 where id = $2',
+      [ids.adminAccount, ids.statkeeperAssignment]);
+    expect(await publish()(request)).toEqual({...accepted, receiptReused: true});
+    for (const changed of [{reason: 'different'}, {gameId: randomUUID()}, {actorAccountId: ids.adminAccount}]) {
+      await expect(publish()({...request, ...changed})).rejects.toMatchObject({report: {violatedRule: 'command.idempotency'}});
+    }
+    await expect(publish()({...request, commandId: randomUUID()})).rejects.toMatchObject({
+      report: {violatedRule: 'authorization.statkeeper_or_league_admin_required'}});
+    expect(await publicationCounts()).toEqual(after);
+    await pool.query('update games set home_score = 2, away_score = 0');
+    const reloaded = await loadStatkeeperWorkbench(pool, ids.adminAccount, ids.game);
+    expect(reloaded.game.homeScore).toBe(2);
+    expect(reloaded.session!.preview.teams[0]!.officialPoints).toBe(80);
+    expect(reloaded.session!.preview.playerLines[0]!.values[0]!.coverageStatus).toBe('partial');
+  });
+
+  it('keeps complete zero in rankings and ignores unnecessary discrepancy acceptance', async () => {
+    await pool.query('update games set home_score = 2, away_score = 0 where id = $1', [ids.game]);
+    const request = await publicationCommand();
+    expect(await publish()(request)).toMatchObject({discrepancyAccepted: false, reason: null});
+    expect((await pool.query("select * from audit_records where action = 'accept_statkeeper_discrepancy'")).rows).toEqual([]);
+    const season = (await new PostgresMemberStatisticsStore(pool).load(ids.adminAccount, ids.season)).selectedSeason!;
+    expect(season.leaderboard.map(row => [row.confirmedTotalPoints, row.confirmedRecordedPointsGames])).toEqual([[2,1],[0,1]]);
+  });
+
+  it('rejects stale score, projection, ledger, wrong Game and missing acceptance without publishing', async () => {
+    const request = await publicationCommand();
+    const before = await publicationCounts();
+    for (const [change, violatedRule] of [
+      [{gameId: randomUUID()}, 'authorization.statkeeper_or_league_admin_required'],
+      [{expectedLedgerVersion: 5}, 'statkeeper.ledger.stale_version'],
+      [{expectedProjectionHash: 'a'.repeat(64)}, 'stale_discrepancy_basis'],
+      [{expectedLedgerBasisHash: 'b'.repeat(64)}, 'stale_discrepancy_basis'],
+      [{reason: '   '}, 'statkeeper.publication.discrepancy'],
+      [{acceptDiscrepancy: false}, 'statkeeper.publication.discrepancy']
+    ] as const) await expect(publish()({...request, ...change})).rejects.toMatchObject({report: {violatedRule}});
+    await pool.query('update games set home_score = 81 where id = $1', [ids.game]);
+    await expect(publish()(request)).rejects.toMatchObject({report: {violatedRule: 'stale_discrepancy_basis'}});
+    expect(await publicationCounts()).toEqual(before);
+  });
+
+  it('rejects a changed competition anchor or roster, even when the totals are unchanged', async () => {
+    const request = await publicationCommand();
+    const before = await publicationCounts();
+    await pool.query("update games set competition_eligibility_at = started_at + interval '1 minute'");
+    await expect(publish()(request)).rejects.toMatchObject({report: {violatedRule: 'statkeeper.publication.stale_game'}});
+    await pool.query('update games set competition_eligibility_at = started_at');
+    const playerId = randomUUID();
+    await pool.query("insert into players (id, league_id, display_name) values ($1,$2,'Taylor')", [playerId, ids.league]);
+    await pool.query(`insert into roster_memberships (id, player_id, season_id, season_team_id, effective_from)
+      values ($1,$2,$3,$4,'2026-06-01T00:00:00Z')`, [randomUUID(), playerId, ids.season, ids.seasonTeamA]);
+    await expect(publish()(request)).rejects.toMatchObject({report: {violatedRule: 'statkeeper.publication.stale_roster'}});
+    expect(await publicationCounts()).toEqual(before);
+  });
+
+  it.each([true, false])('rejects an intervening manual line change (existing %s)', async existing => {
+    if (existing) await manualLine(8);
+    const request = await publicationCommand();
+    if (existing) await pool.query('update player_stat_lines set points = 10, version = version + 1');
+    else await manualLine(8);
+    const before = await publicationCounts();
+    await expect(publish()(request)).rejects.toMatchObject({report: {violatedRule: 'statkeeper.publication.stale_lines'}});
+    expect(await publicationCounts()).toEqual(before);
+  });
+
+  it.each([0, null])('preserves DNP history and rejects even known zero (manual %s)', async points => {
+    const id = await manualLine(points, false);
+    const request = await publicationCommand(true);
+    if (points === 0) await expect(publish()(request)).rejects.toMatchObject({report: {violatedRule: 'statkeeper.publication.dnp_points'}});
+    else expect((await publish()(request)).lifecycleStatus).toBe('published');
+    expect((await pool.query('select source_kind, points, version from player_stat_lines where id = $1', [id])).rows)
+      .toEqual([{source_kind: 'manual_points', points, version: 0}]);
+    expect((await pool.query('select * from player_stat_values where player_stat_line_id = $1', [id])).rows).toEqual([]);
+  });
+
+  it('rolls back a late receipt failure and accepts only one publication on retry', async () => {
+    await manualLine(15);
+    const request = await publicationCommand();
+    const before = await publicationCounts(), prior = await state();
+    await pool.query("alter table command_receipts add constraint fail_publish check (command_type <> 'publish_statkeeper_revision')");
+    try {
+      await expect(publish()(request)).rejects.toMatchObject({code: '23514'});
+    } finally { await pool.query('alter table command_receipts drop constraint fail_publish'); }
+    expect(await publicationCounts()).toEqual(before);
+    expect(await state()).toEqual(prior);
+    expect((await pool.query('select points, version from player_stat_lines')).rows).toEqual([{points: 15, version: 0}]);
+    expect((await publish()(request)).receiptReused).toBe(false);
+  });
 
   it('requires fresh coverage after a participation correction and persists a reproducible verification', async () => {
     const review = createStatkeeperReviewService(new PostgresStatkeeperReviewStore(pool));

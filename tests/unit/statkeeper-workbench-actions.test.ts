@@ -3,7 +3,12 @@ import {RuleViolation} from '@/courtside/core/errors';
 import {executeStatkeeperAction} from '@/app/[locale]/statkeeper/actions';
 import type {StatkeeperWorkbenchCommand} from '@/courtside/services/statkeeper-workbench';
 
-const mocks = vi.hoisted(() => ({actor: vi.fn(), load: vi.fn(), save: vi.fn()}));
+const mocks = vi.hoisted(() => ({actor: vi.fn(), load: vi.fn(), save: vi.fn(), publish: vi.fn(), invalidate: vi.fn()}));
+vi.mock('next/cache', () => ({revalidatePath: mocks.invalidate}));
+vi.mock('@/courtside/services/publish-statkeeper-revision', async importOriginal => ({
+  ...await importOriginal<typeof import('@/courtside/services/publish-statkeeper-revision')>(),
+  createStatkeeperPublicationService: () => mocks.publish
+}));
 vi.mock('@/app/[locale]/statkeeper/session', () => ({statkeeperActor: mocks.actor}));
 vi.mock('@/courtside/adapters/postgres/statkeeper-workbench-store', () => ({loadStatkeeperWorkbench: mocks.load}));
 vi.mock('@/courtside/services/save-statkeeper-progress', () => ({createStatkeeperProgressService: () => mocks.save}));
@@ -40,6 +45,25 @@ describe('Statkeeper browser command boundary', () => {
     mocks.load.mockResolvedValueOnce({session:{id:id(2)}}).mockRejectedValueOnce(new Error('Read disconnected'));
     expect(await executeStatkeeperAction(id(4),command)).toEqual({status:'accepted',commandId:id(1),data:null});
     expect(mocks.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps publication pending across read and cache failures, then replays with only an acknowledgement after revocation', async () => {
+    const request = {type: 'publish_statkeeper_revision' as const, captureSessionId: id(2), commandId: id(1),
+      expectedLedgerVersion: 6, expectedLedgerBasisHash: 'a'.repeat(64), expectedProjectionHash: 'b'.repeat(64),
+      acceptDiscrepancy: true, reason: 'Missing video'};
+    mocks.publish.mockRejectedValueOnce(new TypeError('Canonical read unavailable'))
+      .mockResolvedValueOnce({publicationId: id(5)}).mockResolvedValueOnce({publicationId: id(5), receiptReused: true});
+    mocks.invalidate.mockImplementationOnce(() => { throw new Error('Cache unavailable'); });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await executeStatkeeperAction(id(4), request)).toEqual({status: 'retryable', commandId: id(1)});
+      expect(mocks.load).not.toHaveBeenCalled();
+    }
+    mocks.load.mockRejectedValueOnce(new RuleViolation('authorization.statkeeper_or_league_admin_required', 'Revoked'));
+    expect(await executeStatkeeperAction(id(4), request)).toEqual({status: 'accepted', commandId: id(1), publicationId: id(5), data: null});
+    expect(mocks.publish).toHaveBeenCalledTimes(3);
+    for (const call of mocks.publish.mock.calls) expect(call[0]).toEqual({...request, actorAccountId: id(3), gameId: id(4)});
+    expect(mocks.invalidate).toHaveBeenCalledWith('/[locale]/stats', 'page');
+    expect(mocks.invalidate).toHaveBeenCalledWith('/[locale]/admin/games', 'page');
   });
 
   it('distinguishes definite validation rejection from an uncertain write outcome', async () => {

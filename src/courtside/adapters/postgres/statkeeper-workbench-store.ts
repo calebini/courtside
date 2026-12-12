@@ -1,3 +1,4 @@
+import {statkeeperCanonicalHash} from '@/courtside/core/statkeeper-canonical-json';
 import type {Pool} from 'pg';
 import {RuleViolation} from '@/courtside/core/errors';
 import {hasStatkeeperAccess} from '@/courtside/core/statkeeper-authority';
@@ -51,7 +52,25 @@ export async function loadStatkeeperWorkbench(pool: Pool, actorId: string, gameI
         'select progress_version, playback_offset_ms, active_period_kind, active_period_ordinal, active_clock_state, active_clock_remaining_ms, active_clock_reason, selected_season_team_id from statkeeper_capture_sessions where id = $1', [game.sessionId])).rows[0]!;
       const previous = stored.basis.possession.previousBasisId ? (await client.query<{sequences: unknown}>(
         'select sequences from statkeeper_possession_bases where id = $1', [stored.basis.possession.previousBasisId])).rows[0] : null;
-      const preview = projectStatkeeperRevision(stored.basis);
+      const snapshot = (await client.query<{
+        publication_id: string | null; ledger_basis_hash: string | null; projection_hash: string | null;
+        published_scores: {home: number; away: number} | null; verified_ledger_version: string | null;
+      }>(`select s.latest_publication_id as publication_id, v.ledger_basis_hash, v.projection_hash,
+        p.canonical_ledger::jsonb->'scores' as published_scores, source.verified_ledger_version
+        from statkeeper_capture_sessions s
+        left join statkeeper_revision_verifications v on v.capture_session_id = s.id
+          and v.working_revision_id = s.working_revision_id and v.ledger_version = $2
+        left join statkeeper_publications p on p.publication_id = s.latest_publication_id
+        left join statkeeper_publication_sources source on source.publication_id = p.publication_id
+        where s.id = $1`, [game.sessionId, stored.basis.context.ledgerVersion])).rows[0]!;
+      // Publication advances the head once. Reproduce the verified scores and coverage even
+      // if the official result has subsequently been corrected.
+      const published = stored.lifecycleStatus === 'published' && snapshot.published_scores;
+      const preview = projectStatkeeperRevision(published ? {...stored.basis, scores: published,
+        context: {...stored.basis.context, ledgerVersion: Number(snapshot.verified_ledger_version)}} : stored.basis);
+      const verification = stored.lifecycleStatus === 'verified' && snapshot.ledger_basis_hash === preview.ledgerBasisHash
+        && snapshot.projection_hash === preview.projectionHash
+        ? {ledgerBasisHash: snapshot.ledger_basis_hash, projectionHash: snapshot.projection_hash} : null;
       const occurrences = stored.basis.occurrences.map((record): WorkbenchOccurrence => {
         const p = JSON.parse(record.canonicalPayload);
         const actors = new Map<string, string>();
@@ -64,6 +83,7 @@ export async function loadStatkeeperWorkbench(pool: Pool, actorId: string, gameI
           participantSelections: [...actors].map(([roleKey, playerId]) => ({roleKey, playerId})), operatorNote: p.operator_note};
       }).sort((a,b) => b.evidenceTimestampMs - a.evidenceTimestampMs || a.occurrenceId.localeCompare(b.occurrenceId));
       session = {id: game.sessionId!, status: stored.lifecycleStatus, ledgerVersion: stored.basis.context.ledgerVersion,
+        recoveryKey: statkeeperCanonicalHash([actorId, game.id, game.sessionId]), publicationId: snapshot.publication_id, verification,
         progressVersion: Number(progress.progress_version), progress: {playbackOffsetMs: Number(progress.playback_offset_ms),
           period: {kind: progress.active_period_kind, ordinal: Number(progress.active_period_ordinal)},
           clock: progress.active_clock_state === 'unavailable' ? {state: 'unavailable', reason: progress.active_clock_reason!}

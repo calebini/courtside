@@ -8,6 +8,7 @@ export interface AdminPlayerPointEntry {
   readonly playerName: string;
   readonly seasonTeamId: string;
   readonly teamName: string;
+  readonly statkeeperControlled?: boolean;
   readonly points: number | null;
   readonly verificationStatus: PlayerStatVerification | null;
   readonly updatedAt: Date | null;
@@ -15,6 +16,7 @@ export interface AdminPlayerPointEntry {
 
 interface PlayerPointRow {
   game_id: string;
+  controlled: boolean;
   roster_membership_id: string;
   player_id: string;
   player_name: string;
@@ -36,6 +38,7 @@ export class PostgresPlayerPointsDashboardStore {
               p.display_name as player_name,
               rm.season_team_id,
               t.name as team_name,
+              exists(select 1 from statkeeper_publication_sources pub where pub.game_id = g.id) as controlled,
               psl.points,
               psl.verification_status,
               psl.updated_at
@@ -71,6 +74,7 @@ export class PostgresPlayerPointsDashboardStore {
         playerName: row.player_name,
         seasonTeamId: row.season_team_id,
         teamName: row.team_name,
+        ...(row.controlled ? {statkeeperControlled: true} : {}),
         points: row.points,
         verificationStatus: row.verification_status,
         updatedAt: row.updated_at

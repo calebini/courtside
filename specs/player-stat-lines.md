@@ -51,6 +51,10 @@ completeness, verification status, version, actor, timestamp, and optional batch
 and all of its line changes commit atomically with one Command Receipt. Retrying identical accepted
 content reuses the receipt; reusing its command identity for different content is rejected.
 
+A first [Statkeeper publication](decisions/0034-publish-statkeeper-revisions.md) takes ownership
+of the Game's statistics. It reuses existing appeared lines, stores confirmed generic values and
+closes manual entry for the whole Game. Earlier accepted manual commands retain receipt replay.
+
 ## Delivery and Privacy Boundary
 
 The initial UI is an expandable Player-points form attached to each completed Game in the

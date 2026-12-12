@@ -61,6 +61,7 @@ export default async function GamesPage({
   };
   const playerPointLabels = {
     summary: t('playerPoints'),
+    controlled: t('statkeeperControlled'),
     help: t('playerPointsHelp'),
     noEligiblePlayers: t('noEligiblePlayers'),
     points: t('individualPoints'),

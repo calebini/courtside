@@ -69,7 +69,7 @@ test.describe('Statkeeper functional workbench', () => {
   });
   test.afterAll(async () => { await pool?.end(); });
 
-  test('captures compound events, retries lost acknowledgements, corrects, resumes, and reviews in both locales', async ({page}) => {
+  test('captures compound events, retries lost acknowledgements, corrects, resumes and recovers publication in both locales', async ({page}) => {
     test.setTimeout(90000);
     await mockVideo(page); await signIn(page);
     await page.goto(`/en/statkeeper?league=${leagueId}&game=${gameId}`);
@@ -167,6 +167,56 @@ test.describe('Statkeeper functional workbench', () => {
     await expect(page.getByRole('button', {name:'Lecture', exact:true})).toBeDisabled();
     expect((await pool.query('select count(*)::int as count from statkeeper_occurrence_revisions where capture_session_id = $1',[sessionId])).rows[0].count).toBe(4);
     expect((await pool.query('select count(*)::int as count from player_stat_lines where game_id = $1',[gameId])).rows[0].count).toBe(0);
+
+    const publish = page.getByRole('button', {name:'Publier la révision'});
+    await expect(publish).toBeDisabled();
+    await page.getByLabel(/J’accepte l’écart/).check();
+    await expect(publish).toBeDisabled();
+    await page.getByLabel('Motif de l’écart de pointage').fill('Vidéo incomplète');
+    let losePublication = true;
+    const commands: string[] = [];
+    await page.route('**/fr/statkeeper?**', async route => {
+      const body = route.request().postData();
+      if (body?.includes('publish_statkeeper_revision')) {
+        commands.push(body);
+        if (losePublication) {
+          losePublication = false;
+          await route.fetch();
+          await route.abort('failed');
+          return;
+        }
+      }
+      await route.continue();
+    });
+    await publish.click();
+    const reconcile = page.getByRole('button', {name:'Vérifier la publication'});
+    await expect(reconcile).toBeVisible();
+    await expect(publish).toBeDisabled();
+    const publication = (await pool.query('select command_id, publication_id from statkeeper_publications where capture_session_id = $1',
+      [sessionId])).rows[0];
+    expect(publication).toBeDefined();
+    page.once('dialog', dialog => dialog.accept());
+    await page.reload();
+    await expect(reconcile).toBeVisible();
+    await reconcile.click();
+    await expect(reconcile).toHaveCount(0);
+    await expect(page.getByText('Révision publiée. Ces statistiques sont en lecture seule.')).toBeVisible();
+    await expect(publish).toHaveCount(0);
+    expect(commands).toHaveLength(2);
+    for (const body of commands) expect(body).toContain(publication.command_id);
+    expect((await pool.query('select command_id, publication_id from statkeeper_publications where capture_session_id = $1',
+      [sessionId])).rows).toEqual([publication]);
+    expect((await pool.query('select count(*)::int as total from statkeeper_published_contributions m join player_stat_values v on v.id = m.player_stat_value_id where v.publication_id = $1',
+      [publication.publication_id])).rows[0].total).toBe(2);
+    await page.goto(`/fr/stats?game=${gameId}`);
+    const scoringPlayer = page.locator('.member-box-score').getByRole('row').filter({hasText: dnpName});
+    await expect(scoringPlayer).toContainText('2 · Partiel');
+    await scoringPlayer.getByRole('link').click();
+    await expect(page.locator('.member-player-summary')).toContainText('2 · Partiel');
+    await expect(page.locator('.member-leaderboard')).not.toContainText(dnpName);
+    await expect(page.locator('main')).not.toContainText('Vidéo incomplète');
+    await page.goto(`/en/statkeeper?league=${leagueId}&game=${gameId}`);
+    await expect(page.getByText('Revision published. These statistics are read-only.')).toBeVisible();
   });
 
   test('does not disclose a game to an ordinary member or anonymous visitor', async ({page}) => {

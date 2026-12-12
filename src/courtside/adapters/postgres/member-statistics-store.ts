@@ -25,6 +25,7 @@ export interface MemberBoxScoreEntry {
   readonly seasonTeamId: string;
   readonly teamName: string;
   readonly points: number | null;
+  readonly partialPoints?: boolean;
   readonly verificationStatus: PlayerStatVerification | null;
 }
 
@@ -54,6 +55,7 @@ export interface MemberPlayerGameLogEntry {
   readonly teamScore: number;
   readonly opponentScore: number;
   readonly points: number | null;
+  readonly partialPoints?: boolean;
   readonly verificationStatus: PlayerStatVerification | null;
 }
 
@@ -121,6 +123,9 @@ interface EligiblePlayerRow {
   season_team_id: string;
   team_name: string;
   points: number | null;
+  partial_points: boolean;
+  on_box: boolean;
+  on_log: boolean;
   verification_status: PlayerStatVerification | null;
 }
 
@@ -221,7 +226,10 @@ export class PostgresMemberStatisticsStore {
         `select g.id as game_id, rm.id as roster_membership_id,
                 p.id as player_id, p.display_name as player_name,
                 rm.season_team_id, t.name as team_name,
-                psl.points, psl.verification_status
+                coalesce(psl.points, published.points) as points, psl.verification_status,
+                published.coverage_status is not distinct from 'partial' as partial_points,
+                psl.publication_id is null or published.on_box as on_box,
+                psl.publication_id is null or published.on_log as on_log
            from games g
            join roster_memberships rm
              on rm.season_id = g.season_id
@@ -233,6 +241,16 @@ export class PostgresMemberStatisticsStore {
            join teams t on t.id = st.team_id
            left join player_stat_lines psl
              on psl.game_id = g.id and psl.roster_membership_id = rm.id
+           left join lateral (
+             select v.recorded_value::float8 as points, v.coverage_status,
+               (stat->>'showOnBoxScore')::boolean as on_box,
+               (stat->>'showOnMemberGameLog')::boolean as on_log
+             from player_stat_values v
+             join league_statkeeping_profile_versions profile on profile.id = v.profile_version_id
+             cross join lateral jsonb_array_elements(profile.definition->'projectedStatistics') stat
+             where v.player_stat_line_id = psl.id and v.publication_id = psl.publication_id
+               and stat->>'statKey' = v.stat_key and stat->>'semanticRole' = 'player_points'
+           ) published on true
           where g.season_id = $1
             and g.status in ('final', 'forfeit')
             and g.competition_eligibility_at is not null
@@ -245,7 +263,7 @@ export class PostgresMemberStatisticsStore {
       gameId: row.game_id,
       playerId: row.player_id,
       playerName: row.player_name,
-      points: row.points,
+      points: row.partial_points || !(row.on_box || row.on_log) ? null : row.points,
       verificationStatus: row.verification_status
     })));
     const leaderboardByPlayer = new Map(leaderboard.map((row) => [row.playerId, row]));
@@ -264,8 +282,9 @@ export class PostgresMemberStatisticsStore {
         playerName: row.player_name,
         seasonTeamId: row.season_team_id,
         teamName: row.team_name,
-        points: row.points,
-        verificationStatus: row.verification_status
+        points: row.on_box ? row.points : null,
+        ...(row.on_box && row.partial_points ? {partialPoints: true} : {}),
+        verificationStatus: row.on_box ? row.verification_status : null
       });
       return {
         id: game.id,
@@ -311,8 +330,9 @@ export class PostgresMemberStatisticsStore {
             opponentTeamName: isHome ? game.awayTeamName : game.homeTeamName,
             teamScore: isHome ? game.homeScore : game.awayScore,
             opponentScore: isHome ? game.awayScore : game.homeScore,
-            points: row.points,
-            verificationStatus: row.verification_status
+            points: row.on_log ? row.points : null,
+            ...(row.on_log && row.partial_points ? {partialPoints: true} : {}),
+            verificationStatus: row.on_log ? row.verification_status : null
           };
         })
         .filter((entry): entry is MemberPlayerGameLogEntry => entry !== null)

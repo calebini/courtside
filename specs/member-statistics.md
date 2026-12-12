@@ -118,6 +118,13 @@ clear `provisional` label. It is excluded from confirmed totals, averages, and l
 UI may show a separate pending subtotal, but it must not combine provisional and confirmed values
 into an apparently authoritative total.
 
+### Statkeeper publication
+
+[Decision 0034](decisions/0034-publish-statkeeper-revisions.md) extends the points source.
+Use the current publication's pinned `player_points` statistic on each configured surface.
+Display confirmed partial subtotals with a partial label, including zero. Exclude these subtotals
+from totals, averages, denominators and rank. Manual lines retain the known-points rules above.
+
 ## Stage Two: Detailed Statistics
 
 Detailed basketball statistics are a later additive stage. Stage Two extends the existing Player

@@ -25,6 +25,24 @@ function useCommands(data: StatkeeperWorkbench, setData: (data: StatkeeperWorkbe
   const [, startTransition] = useTransition();
   const inFlight = useRef(false);
   const [pending, setPending] = useState<StatkeeperWorkbenchCommand | null>(null);
+  const recoveryKey = data.session ? `statkeeper:publish:${data.session.recoveryKey}` : null;
+  const [restoring, setRestoring] = useState(Boolean(recoveryKey));
+  useEffect(() => {
+    if (!recoveryKey) return;
+    const restore = window.setTimeout(() => {
+      try {
+        const saved = sessionStorage.getItem(recoveryKey);
+        if (saved) {
+          const request: StatkeeperWorkbenchCommand = JSON.parse(saved);
+          if (request.type === 'publish_statkeeper_revision' && request.captureSessionId === data.session?.id) {
+            setPending(request); setState('retryable'); setMessage(t('publicationPending'));
+          }
+        }
+      } catch { setMessage(t('storageUnavailable')); }
+      finally { setRestoring(false); }
+    }, 0);
+    return () => window.clearTimeout(restore);
+  }, [recoveryKey, data.session?.id, t]);
   useEffect(() => {
     if (state !== 'pending' && state !== 'retryable') return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); };
@@ -47,19 +65,28 @@ function useCommands(data: StatkeeperWorkbench, setData: (data: StatkeeperWorkbe
     };
   }, [state]);
   function dispatch(command: StatkeeperWorkbenchCommand) {
-    if (inFlight.current) return;
+    if (inFlight.current || restoring || (state === 'retryable' && command !== pending)) return;
     inFlight.current = true;
     // Snapshot once: retry never resamples the moving player or edited form.
     const request = JSON.parse(JSON.stringify(command)) as StatkeeperWorkbenchCommand;
+    const publishing = request.type === 'publish_statkeeper_revision';
+    const retryMessage = t(publishing ? 'publicationPending' : 'retryable');
+    if (publishing && recoveryKey) {
+      try { sessionStorage.setItem(recoveryKey, JSON.stringify(request)); }
+      catch { inFlight.current = false; setMessage(t('storageUnavailable')); return; }
+    }
     setPending(request); setState('pending'); setMessage(t('pending'));
     startTransition(async () => {
       try {
         const response = await executeStatkeeperAction(data.game.id, request);
+        if (publishing && response.status === 'accepted'
+          && (response.commandId !== request.commandId || !response.publicationId)) throw new Error('Missing publication receipt');
+        if (publishing && recoveryKey && response.status !== 'retryable') sessionStorage.removeItem(recoveryKey);
         if (response.status === 'accepted') {
           setPending(null);
           if (response.data) { setData(response.data); onAccepted?.(request, response.data); setState('saved'); setMessage(t('saved')); }
           else { setState('refreshRequired'); setMessage(t('savedRefresh')); }
-        } else if (response.status === 'retryable') { setState('retryable'); setMessage(t('retryable')); }
+        } else if (response.status === 'retryable') { setState('retryable'); setMessage(retryMessage); }
         else {
           setState('rejected');
           const conflict = response.participationConflict;
@@ -67,12 +94,14 @@ function useCommands(data: StatkeeperWorkbench, setData: (data: StatkeeperWorkbe
             player: data.participants.find((p) => p.rosterMembershipId === conflict.rosterMembershipId)?.displayName ?? t('unknown'),
             time: formatWorkbenchTime(conflict.evidenceTimestampMs)
           }) : response.rule.startsWith('authorization') ? t('accessChanged')
+            : response.rule === 'statkeeper.publication.dnp_points' ? t('dnpPoints')
+            : response.rule === 'statkeeper.publication.stale_lines' ? t('staleLines')
             : response.rule === 'statkeeper.coverage.stale' ? t('coverageStale')
             : response.rule === 'statkeeper.coverage.not_reviewed' ? t('warning_coverage_not_reviewed')
             : response.rule.includes('stale') || response.rule.includes('preflight_changed') ? t('stale')
               : response.rule.includes('possession') ? t('possessionConflict') : t('rejected'));
         }
-      } catch { setState('retryable'); setMessage(t('retryable')); }
+      } catch { setState('retryable'); setMessage(retryMessage); }
       finally { inFlight.current = false; }
     });
   }
@@ -88,10 +117,10 @@ function useCommands(data: StatkeeperWorkbench, setData: (data: StatkeeperWorkbe
       finally { inFlight.current = false; }
     });
   }
-  const locked = state === 'pending' || state === 'retryable' || state === 'refreshRequired';
+  const locked = restoring || state === 'pending' || state === 'retryable' || state === 'refreshRequired';
   const feedback = <div className="sk-feedback" role="status" aria-live="polite">
     <span>{message || t('ready')}</span>
-    {state === 'retryable' ? <button type="button" onClick={() => pending && dispatch(pending)}>{t('retry')}</button> : null}
+    {state === 'retryable' ? <button type="button" onClick={() => pending && dispatch(pending)}>{t(pending?.type === 'publish_statkeeper_revision' ? 'reconcile' : 'retry')}</button> : null}
     {state === 'rejected' || state === 'refreshRequired' ? <button type="button" onClick={reload}>{t('reload')}</button> : null}
     {pending && ['pending', 'retryable', 'rejected'].includes(state) ? <details><summary>{t('provisional')}</summary><pre>{JSON.stringify(pending, null, 2)}</pre></details> : null}
   </div>;
@@ -285,7 +314,7 @@ function Capture({data, setData, locale}: Props) {
     </tbody></table></div></section>
     {['capturing', 'in_review'].includes(session.status) &&
       <ParticipationEditor key={session.ledgerVersion} data={data} locked={locked} dispatch={commands.dispatch}/>}
-    <Review key={JSON.stringify(session.coverage)} data={data} locale={locale} locked={locked} dispatch={commands.dispatch}/>
+    <Review key={JSON.stringify([session.coverage, session.verification])} data={data} locale={locale} locked={locked} dispatch={commands.dispatch}/>
   </section>;
 }
 
@@ -324,7 +353,13 @@ function ParticipationEditor({data, locked, dispatch}: {
 function Review({data, locale, locked, dispatch}: {data: StatkeeperWorkbench; locale: 'en' | 'fr'; locked: boolean; dispatch: (command: StatkeeperWorkbenchCommand) => void}) {
   const t = useTranslations('Statkeeper'), session = data.session!, profile = data.profile!;
   const [coverage, setCoverage] = useState<readonly StatkeeperCoverageDeclaration[]>(session.coverage);
-  return <section className="sk-panel"><h3>{t('review')}</h3><p>{t(session.status === 'verified' ? 'verifiedRevision' : 'previewOnly')}</p>
+  const [accepted, setAccepted] = useState(false);
+  const [reason, setReason] = useState('');
+  const mismatch = session.preview.discrepancyAcceptanceRequired;
+  const verified = session.verification;
+  return <section className="sk-panel"><h3>{t('review')}</h3>
+    <p>{t(session.status === 'published' ? 'publishedRevision' : session.status === 'verified'
+      ? verified ? 'verifiedRevision' : 'staleVerification' : 'previewOnly')}</p>
     {session.status === 'capturing' ? <button disabled={locked} onClick={() => dispatch({type: 'submit_statkeeper_for_review', commandId: crypto.randomUUID(), captureSessionId: session.id, expectedLedgerVersion: session.ledgerVersion})}>{t('submitReview')}</button> : null}
     {session.preview.coverageStale ? <p role="alert">{t('coverageStale')}</p> : null}
     <fieldset disabled={locked || session.status !== 'in_review'}><legend>{t('coverage')}</legend>
@@ -339,12 +374,25 @@ function Review({data, locale, locked, dispatch}: {data: StatkeeperWorkbench; lo
     </fieldset>
     <div className="table-wrap"><table><thead><tr><th>{t('player')}</th>{profile.projectedStatistics.map((s) => <th key={s.statKey}>{s.shortLabel[locale]}</th>)}</tr></thead><tbody>{session.preview.playerLines.map((line) => <tr key={line.playerId}>
       <th>{data.participants.find((p) => p.playerId === line.playerId)?.displayName}</th>{line.values.map((v) => <td key={v.statKey}>{v.recordedValue ?? '—'} · {t(v.coverageStatus)}</td>)}</tr>)}</tbody></table></div>
-    <p>{t('previewHelp')}</p>
-    {session.preview.teams.map((team) => <p key={team.seasonTeamId}>{team.seasonTeamId === data.game.homeTeamId ? data.game.homeTeamName : data.game.awayTeamName}: {t('recordedPoints')} {team.recordedPoints} / {t('officialPoints')} {team.officialPoints}</p>)}
+    {session.status !== 'published' && <p>{t('previewHelp')}</p>}
+    {session.preview.teams.map((team) => <p key={team.seasonTeamId}>{team.seasonTeamId === data.game.homeTeamId ? data.game.homeTeamName : data.game.awayTeamName}: {t('recordedPoints')} {team.recordedPoints} / {t(session.status === 'published' ? 'publishedOfficialPoints' : 'officialPoints')} {team.officialPoints}</p>)}
     <ul>{session.preview.warnings.map((w,i) => <li key={i}>{t(`warning_${w.code}`)}</li>)}</ul>
     {session.status === 'in_review' &&
       <button disabled={locked || !session.preview.readyForVerification || JSON.stringify(coverage) !== JSON.stringify(session.coverage)}
         onClick={() => dispatch({type: 'verify_statkeeper_revision', commandId: crypto.randomUUID(),
           captureSessionId: session.id, expectedLedgerVersion: session.ledgerVersion})}>{t('verifyRevision')}</button>}
+    {verified && <fieldset disabled={locked}><legend>{t('publication')}</legend>
+      <p>{t('publicationHelp')}</p>
+      {mismatch && <>
+        <label><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)}/>{t('acceptDiscrepancy')}</label>
+        <label>{t('discrepancyReason')}<input value={reason} onChange={e => setReason(e.target.value)} required/></label>
+      </>}
+      <button disabled={mismatch && (!accepted || !reason.trim())} onClick={() => dispatch({
+        type: 'publish_statkeeper_revision', commandId: crypto.randomUUID(), captureSessionId: session.id,
+        expectedLedgerVersion: session.ledgerVersion, expectedLedgerBasisHash: verified.ledgerBasisHash,
+        expectedProjectionHash: verified.projectionHash, acceptDiscrepancy: mismatch && accepted,
+        reason: mismatch ? reason.trim() : null
+      })}>{t('publishRevision')}</button>
+    </fieldset>}
   </section>;
 }

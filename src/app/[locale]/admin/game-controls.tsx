@@ -41,6 +41,7 @@ export interface CompletedLabels {
 
 export interface PlayerPointLabels {
   readonly summary: string;
+  readonly controlled: string;
   readonly help: string;
   readonly noEligiblePlayers: string;
   readonly points: string;
@@ -222,7 +223,9 @@ export function CompletedGameCard({
       />
       <details className="player-points-details">
         <summary>{playerPointLabels.summary}</summary>
-        {playerPoints.length === 0 ? (
+        {playerPoints.some(entry => entry.statkeeperControlled) ? (
+          <p>{playerPointLabels.controlled}</p>
+        ) : playerPoints.length === 0 ? (
           <p className="empty-copy">{playerPointLabels.noEligiblePlayers}</p>
         ) : (
           <form action={recordPlayerPointsAction} className="stack-form compact-form player-points-form">
