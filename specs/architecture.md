@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Spec version: 0.1.1
-- Last updated: 2026-12-08
+- Last updated: 2026-12-12
 
 ## Purpose
 
@@ -30,7 +30,8 @@ infrastructure remain shared; no raw internal ledger-append entry point becomes 
 
 Statkeeper runs inside Courtside and uses its Game, Player, roster and authorization records.
 Each delivery slice adopts the [internal interface operations](statkeeper-interfaces.md) its
-workflow needs. First publication uses SI-06. Member evidence navigation will introduce SI-07.
+workflow needs. First publication uses SI-06. Member evidence navigation uses SI-07 to read current
+admission, visible values and published contributions in one read-only repeatable-read transaction.
 
 Authoritative server-side mutations use `node-postgres` with parameterized SQL and an explicitly checked-out client for the full transaction. Runtime connections use a bounded pool configured by the PostgreSQL adapter. Supabase Data API calls are not combined to approximate an authoritative transaction, and PostgreSQL RPC functions are not used as a parallel application-service layer in this slice.
 

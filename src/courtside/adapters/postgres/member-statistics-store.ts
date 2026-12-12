@@ -1,4 +1,8 @@
-import type {Pool} from 'pg';
+import type {Pool, PoolClient} from 'pg';
+import {normalizeStatkeeperProfileDefinition, type StatkeeperProfileDefinition} from '@/courtside/core/statkeeper-profile';
+import {projectMemberLine, readPublishedValueEvidence, type MemberEvidence,
+  type MemberEvidenceSelection, type MemberPublishedValue} from '@/courtside/services/read-member-evidence';
+import {loadMemberContributions} from './member-evidence';
 
 import type {GamePhase} from '@/courtside/core/game';
 import {
@@ -26,6 +30,7 @@ export interface MemberBoxScoreEntry {
   readonly teamName: string;
   readonly points: number | null;
   readonly partialPoints?: boolean;
+  readonly publishedValues: readonly MemberPublishedValue[];
   readonly verificationStatus: PlayerStatVerification | null;
 }
 
@@ -56,6 +61,7 @@ export interface MemberPlayerGameLogEntry {
   readonly opponentScore: number;
   readonly points: number | null;
   readonly partialPoints?: boolean;
+  readonly publishedValues: readonly MemberPublishedValue[];
   readonly verificationStatus: PlayerStatVerification | null;
 }
 
@@ -76,6 +82,7 @@ export interface MemberStatisticsSeason {
 }
 
 export interface MemberStatisticsDashboard {
+  readonly evidence?: MemberEvidence;
   readonly hasAccess: boolean;
   readonly hasAdministrativeAccess: boolean;
   readonly league: MemberStatisticsLeague | null;
@@ -123,17 +130,18 @@ interface EligiblePlayerRow {
   season_team_id: string;
   team_name: string;
   points: number | null;
-  partial_points: boolean;
-  on_box: boolean;
-  on_log: boolean;
+  line_id: string | null;
+  publication_id: string | null;
+  profile_version_id: string | null;
+  stat_values: Parameters<typeof projectMemberLine>[2] | null;
   verification_status: PlayerStatVerification | null;
 }
 
 export class PostgresMemberStatisticsStore {
   constructor(private readonly pool: Pool) {}
 
-  private async loadAccessibleLeague(accountId: string): Promise<LeagueRow | null> {
-    const result = await this.pool.query<LeagueRow>(
+  private async loadAccessibleLeague(accountId: string, database: Pool | PoolClient = this.pool): Promise<LeagueRow | null> {
+    const result = await database.query<LeagueRow>(
       `with accessible_leagues as (
          select laa.league_id, true as is_admin
            from league_admin_assignments laa
@@ -169,10 +177,26 @@ export class PostgresMemberStatisticsStore {
     return (await this.loadAccessibleLeague(accountId)) !== null;
   }
 
-  async load(accountId: string, requestedSeasonId?: string): Promise<MemberStatisticsDashboard> {
-    const league = await this.loadAccessibleLeague(accountId);
+  async load(accountId: string, requestedSeasonId?: string, selection?: MemberEvidenceSelection): Promise<MemberStatisticsDashboard> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('begin isolation level repeatable read read only');
+      const dashboard = await this.loadSnapshot(client, accountId, requestedSeasonId, selection);
+      await client.query('commit');
+      return dashboard;
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    } finally { client.release(); }
+  }
+
+  private async loadSnapshot(client: PoolClient, accountId: string, requestedSeasonId?: string,
+    selection?: MemberEvidenceSelection): Promise<MemberStatisticsDashboard> {
+    const league = await this.loadAccessibleLeague(accountId, client);
+    const denied = selection ? {evidence: {status: 'inaccessible' as const}} : {};
     if (!league) {
       return {
+        ...denied,
         hasAccess: false,
         hasAdministrativeAccess: false,
         league: null,
@@ -181,7 +205,7 @@ export class PostgresMemberStatisticsStore {
       };
     }
 
-    const seasonResult = await this.pool.query<SeasonRow>(
+    const seasonResult = await client.query<SeasonRow>(
       `select id, name
          from seasons
         where league_id = $1
@@ -196,76 +220,111 @@ export class PostgresMemberStatisticsStore {
       league: {id: league.id, name: league.name, timezone: league.timezone},
       seasons: seasonResult.rows
     };
-    if (!seasonRow) return {...base, selectedSeason: null};
+    if (!seasonRow) return {...base, ...denied, selectedSeason: null};
 
-    const [directoryResult, gameResult, eligibleResult] = await Promise.all([
-      this.pool.query<DirectoryRow>(
-        `select distinct p.id as player_id, p.display_name as player_name, t.name as team_name
-           from roster_memberships rm
-           join players p on p.id = rm.player_id
-           join season_teams st on st.id = rm.season_team_id
-           join teams t on t.id = st.team_id
-          where rm.season_id = $1
-          order by p.display_name, p.id, t.name`,
-        [seasonRow.id]
-      ),
-      this.pool.query<GameRow>(
-        `select g.id, g.phase, g.status, g.scheduled_at, g.finalized_at,
-                g.home_season_team_id, ht.name as home_team_name, g.home_score,
-                g.away_season_team_id, at.name as away_team_name, g.away_score
-           from games g
-           join season_teams hst on hst.id = g.home_season_team_id
-           join teams ht on ht.id = hst.team_id
-           join season_teams ast on ast.id = g.away_season_team_id
-           join teams at on at.id = ast.team_id
-          where g.season_id = $1 and g.status in ('final', 'forfeit')
-          order by g.finalized_at desc, g.scheduled_at desc, g.id`,
-        [seasonRow.id]
-      ),
-      this.pool.query<EligiblePlayerRow>(
-        `select g.id as game_id, rm.id as roster_membership_id,
-                p.id as player_id, p.display_name as player_name,
-                rm.season_team_id, t.name as team_name,
-                coalesce(psl.points, published.points) as points, psl.verification_status,
-                published.coverage_status is not distinct from 'partial' as partial_points,
-                psl.publication_id is null or published.on_box as on_box,
-                psl.publication_id is null or published.on_log as on_log
-           from games g
-           join roster_memberships rm
-             on rm.season_id = g.season_id
-            and rm.season_team_id in (g.home_season_team_id, g.away_season_team_id)
-            and rm.effective_from <= g.competition_eligibility_at
-            and (rm.effective_until is null or rm.effective_until > g.competition_eligibility_at)
-           join players p on p.id = rm.player_id
-           join season_teams st on st.id = rm.season_team_id
-           join teams t on t.id = st.team_id
-           left join player_stat_lines psl
-             on psl.game_id = g.id and psl.roster_membership_id = rm.id
-           left join lateral (
-             select v.recorded_value::float8 as points, v.coverage_status,
-               (stat->>'showOnBoxScore')::boolean as on_box,
-               (stat->>'showOnMemberGameLog')::boolean as on_log
-             from player_stat_values v
-             join league_statkeeping_profile_versions profile on profile.id = v.profile_version_id
-             cross join lateral jsonb_array_elements(profile.definition->'projectedStatistics') stat
-             where v.player_stat_line_id = psl.id and v.publication_id = psl.publication_id
-               and stat->>'statKey' = v.stat_key and stat->>'semanticRole' = 'player_points'
-           ) published on true
-          where g.season_id = $1
-            and g.status in ('final', 'forfeit')
-            and g.competition_eligibility_at is not null
-          order by g.finalized_at desc, g.id, rm.season_team_id, p.display_name, p.id`,
-        [seasonRow.id]
-      )
-    ]);
+    const directoryResult = await client.query<DirectoryRow>(
+      `select distinct p.id as player_id, p.display_name as player_name, t.name as team_name
+         from roster_memberships rm
+         join players p on p.id = rm.player_id
+         join season_teams st on st.id = rm.season_team_id
+         join teams t on t.id = st.team_id
+        where rm.season_id = $1
+        order by p.display_name, p.id, t.name`,
+      [seasonRow.id]
+    );
+    const gameResult = await client.query<GameRow>(
+      `select g.id, g.phase, g.status, g.scheduled_at, g.finalized_at,
+              g.home_season_team_id, ht.name as home_team_name, g.home_score,
+              g.away_season_team_id, at.name as away_team_name, g.away_score
+         from games g
+         join season_teams hst on hst.id = g.home_season_team_id
+         join teams ht on ht.id = hst.team_id
+         join season_teams ast on ast.id = g.away_season_team_id
+         join teams at on at.id = ast.team_id
+        where g.season_id = $1 and g.status in ('final', 'forfeit')
+        order by g.finalized_at desc, g.scheduled_at desc, g.id`,
+      [seasonRow.id]
+    );
+    const eligibleResult = await client.query<EligiblePlayerRow>(
+      `select g.id as game_id, rm.id as roster_membership_id,
+              p.id as player_id, p.display_name as player_name,
+              rm.season_team_id, t.name as team_name,
+              psl.id as line_id, psl.points, psl.verification_status, psl.publication_id,
+              published.profile_version_id, published.stat_values
+         from games g
+         join roster_memberships rm
+           on rm.season_id = g.season_id
+          and rm.season_team_id in (g.home_season_team_id, g.away_season_team_id)
+          and rm.effective_from <= g.competition_eligibility_at
+          and (rm.effective_until is null or rm.effective_until > g.competition_eligibility_at)
+         join players p on p.id = rm.player_id
+         join season_teams st on st.id = rm.season_team_id
+         join teams t on t.id = st.team_id
+         left join player_stat_lines psl
+           on psl.game_id = g.id and psl.roster_membership_id = rm.id
+         left join lateral (
+           select v.profile_version_id, jsonb_agg(jsonb_build_object(
+             'valueId', v.id, 'statKey', v.stat_key, 'recordedValue', v.recorded_value,
+             'coverageStatus', v.coverage_status)) as stat_values
+           from player_stat_values v
+           where v.player_stat_line_id = psl.id and v.publication_id = psl.publication_id
+           group by v.profile_version_id
+         ) published on true
+        where g.season_id = $1
+          and g.status in ('final', 'forfeit')
+          and g.competition_eligibility_at is not null
+        order by g.finalized_at desc, g.id, rm.season_team_id, p.display_name, p.id`,
+      [seasonRow.id]
+    );
 
-    const leaderboard = calculateMemberLeaderboard(eligibleResult.rows.map((row) => ({
-      gameId: row.game_id,
-      playerId: row.player_id,
-      playerName: row.player_name,
-      points: row.partial_points || !(row.on_box || row.on_log) ? null : row.points,
-      verificationStatus: row.verification_status
-    })));
+    // Validate each pinned version once for the season. Never substitute the active profile.
+    const profileIds = [...new Set(eligibleResult.rows.flatMap(row => row.profile_version_id ? [row.profile_version_id] : []))];
+    const profiles = new Map<string, {id: string; definition: StatkeeperProfileDefinition}>();
+    if (profileIds.length) {
+      const result = await client.query<{id: string; definition: unknown; content_hash: string}>(
+        'select id, definition, content_hash from league_statkeeping_profile_versions where league_id = $1 and id = any($2::uuid[])',
+        [league.id, profileIds]);
+      for (const row of result.rows) {
+        const profile = normalizeStatkeeperProfileDefinition(row.definition);
+        if (profile.contentHash !== row.content_hash) throw new Error('Invalid published profile hash');
+        profiles.set(row.id, {id: row.id, definition: profile.definition});
+      }
+    }
+    const lines = new Map<string, ReturnType<typeof projectMemberLine>>();
+    for (const row of eligibleResult.rows) {
+      if (!row.line_id || !row.verification_status) continue;
+      const profile = row.profile_version_id ? profiles.get(row.profile_version_id) : null;
+      if (row.publication_id && !profile) throw new Error('Missing published league profile');
+      lines.set(row.line_id, projectMemberLine({
+        gameId: row.game_id, playerId: row.player_id, playerStatLineId: row.line_id,
+        verificationStatus: row.verification_status, publicationId: row.publication_id, manualPoints: row.points
+      }, profile ?? null, row.stat_values ?? []));
+    }
+
+    // A bad Season may fall back for browsing, but never for resolving a direct evidence link.
+    const selectedLine = selection && (requestedSeasonId === undefined || requestedSeasonId === seasonRow.id)
+      ? lines.get(selection.playerStatLineId) : undefined;
+    const evidence = selection && await readPublishedValueEvidence(selection, selectedLine, value =>
+      loadMemberContributions(client, league.id, value, profiles.get(value.profileVersionId)!.definition));
+    function surfaceValues(row: EligiblePlayerRow, surface: 'box' | 'log') {
+      const line = row.line_id ? lines.get(row.line_id) : undefined;
+      const publishedValues = line?.[surface] ?? [];
+      const points = publishedValues.find(value => value.valueId === line?.points?.valueId);
+      return {
+        publishedValues,
+        points: points?.recordedValue ?? row.points,
+        ...(points?.coverageStatus === 'partial' ? {partialPoints: true} : {}),
+        verificationStatus: !row.publication_id || points ? row.verification_status : null
+      };
+    }
+    const leaderboard = calculateMemberLeaderboard(eligibleResult.rows.map(row => {
+      const points = row.line_id ? lines.get(row.line_id)?.points : null;
+      return {
+        gameId: row.game_id, playerId: row.player_id, playerName: row.player_name,
+        points: points?.coverageStatus === 'complete' ? points.recordedValue : row.points,
+        verificationStatus: row.verification_status
+      };
+    }));
     const leaderboardByPlayer = new Map(leaderboard.map((row) => [row.playerId, row]));
     const eligibleByGame = new Map<string, EligiblePlayerRow[]>();
     for (const row of eligibleResult.rows) {
@@ -282,9 +341,7 @@ export class PostgresMemberStatisticsStore {
         playerName: row.player_name,
         seasonTeamId: row.season_team_id,
         teamName: row.team_name,
-        points: row.on_box ? row.points : null,
-        ...(row.on_box && row.partial_points ? {partialPoints: true} : {}),
-        verificationStatus: row.on_box ? row.verification_status : null
+        ...surfaceValues(row, 'box')
       });
       return {
         id: game.id,
@@ -330,9 +387,7 @@ export class PostgresMemberStatisticsStore {
             opponentTeamName: isHome ? game.awayTeamName : game.homeTeamName,
             teamScore: isHome ? game.homeScore : game.awayScore,
             opponentScore: isHome ? game.awayScore : game.homeScore,
-            points: row.on_log ? row.points : null,
-            ...(row.on_log && row.partial_points ? {partialPoints: true} : {}),
-            verificationStatus: row.on_log ? row.verification_status : null
+            ...surfaceValues(row, 'log')
           };
         })
         .filter((entry): entry is MemberPlayerGameLogEntry => entry !== null)
@@ -341,6 +396,7 @@ export class PostgresMemberStatisticsStore {
 
     return {
       ...base,
+      ...(evidence ? {evidence} : {}),
       selectedSeason: {
         id: seasonRow.id,
         name: seasonRow.name,

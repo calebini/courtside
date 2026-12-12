@@ -92,10 +92,14 @@ ask for their remaining participants. The player supplies video time automatical
 clock is separate and must be updated by the operator. History entries seek the video and expose
 revision/void controls. Possession dependency conflicts may require an explicit possession undo
 before a correction can be accepted. Review coverage and select **Verify revision** to freeze the
-reviewed basis. **Publish revision** updates member points and closes manual entry for that Game.
+reviewed basis. **Publish revision** publishes member statistics and closes manual entry for that Game.
 When the scores differ, accept the discrepancy and explain the gap to publish partial subtotals.
 If confirmation is lost, use **Check publication** in the same tab, even after reloading. The
 original command is reconciled before any write. Published sessions are read-only.
+
+Open `/en/stats` or `/fr/stats` as a member. Select a published number in a Game log or box
+score, then select a play to seek the recording or open it on YouTube. The profile saved with the
+Game controls which statistics appear in each view. Manual points have no video links.
 
 Resume context saves every 15 seconds when valid. Use **Save resume position**
 before leaving. If a save outcome is uncertain, use **Retry same request** before navigating away.
@@ -111,7 +115,8 @@ TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres npx pl
 The browser test substitutes the [official YouTube IFrame API](https://developers.google.com/youtube/iframe_api_reference)
 at the network boundary for deterministic timing and failure tests. Before deploying this surface,
 also smoke-test an actual embeddable recording in the target browser/origin: load, seek, sample a
-capture timestamp, and resume. A disabled or blocked embed must not manufacture a timestamp.
+capture timestamp, resume, and follow a published value back to the play in the member view.
+A blocked embed must preserve the published details and offer a retry.
 Video capture, corrections, and review use the real application and local PostgreSQL in the tests.
 
 ## Implemented Slices

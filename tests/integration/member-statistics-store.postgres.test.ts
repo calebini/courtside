@@ -139,6 +139,33 @@ describeWithDatabase('PostgreSQL member statistics read model', () => {
     await expect(store.load(ids.pending)).resolves.toMatchObject({hasAccess: false, league: null});
   });
 
+  it('keeps manual points distinct from published evidence and checks membership on every selection', async () => {
+    const store = new PostgresMemberStatisticsStore(pool);
+    const selection = {surface: 'box' as const, gameId: ids.gameOne, playerId: ids.playerB,
+      playerStatLineId: ids.statB1, statKey: 'points', expectedPublicationId: null};
+    expect((await store.load(ids.member, ids.season)).evidence).toBeUndefined();
+    for (const actor of [ids.admin, ids.member, ids.captain]) {
+      const {evidence} = await store.load(actor, ids.season, selection);
+      expect(evidence).toMatchObject({status: 'manual', recordedValue: 14, verificationStatus: 'provisional'});
+      expect(evidence).not.toHaveProperty('media');
+      expect(evidence).not.toHaveProperty('contributions');
+    }
+    expect((await store.load(ids.member, ids.season, {...selection, surface: 'log', playerId: ids.playerA,
+      playerStatLineId: ids.statA1})).evidence).toMatchObject({status: 'manual', recordedValue: 0, verificationStatus: 'confirmed'});
+    expect((await store.load(ids.member, ids.season, {...selection, expectedPublicationId: id('99')})).evidence)
+      .toEqual({status: 'stale'});
+    for (const change of [{playerId: ids.playerA}, {gameId: ids.gameTwo}, {playerStatLineId: ids.statA2}, {statKey: 'assists'}]) {
+      expect((await store.load(ids.member, ids.season, {...selection, ...change})).evidence).toEqual({status: 'inaccessible'});
+    }
+    await pool.query(`update player_management_relationships set status = 'revoked', revoked_at = now(),
+      revoked_by_account_id = $1, version = version + 1 where id = $2`, [ids.admin, ids.relationship]);
+    for (const actor of [ids.member, ids.pending]) {
+      expect(await store.load(actor, ids.season, selection)).toMatchObject({
+        hasAccess: false, selectedSeason: null, evidence: {status: 'inaccessible'}
+      });
+    }
+  });
+
   it('shows league-wide history while keeping confirmed aggregates and official scores independent', async () => {
     const dashboard = await new PostgresMemberStatisticsStore(pool).load(ids.member, 'not-a-season');
     expect(dashboard).toMatchObject({hasAccess: true, hasAdministrativeAccess: false});

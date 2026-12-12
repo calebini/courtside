@@ -44,6 +44,83 @@ async function signIn(page: Page) {
   await expect(page).toHaveURL(/\/en\/admin/);
 }
 
+async function checkMemberEvidence(page: Page, sessionId: string) {
+  await page.goto(`/fr/stats?game=${gameId}`);
+  const scoringPlayer = page.locator('.member-box-score').getByRole('row').filter({hasText: dnpName});
+  await expect(scoringPlayer).toContainText('4 · Partiel');
+  await scoringPlayer.getByRole('link', {name:dnpName, exact:true}).click();
+  await expect(page.locator('.member-player-summary')).toContainText('4 · Partiel');
+  await expect(page.locator('.member-leaderboard')).not.toContainText(dnpName);
+  await expect(page.locator('main')).not.toContainText('Vidéo incomplète');
+  const plays = page.locator('#plays');
+  await scoringPlayer.getByRole('link', {name:/Points 4/}).click();
+  await expect(plays.getByRole('heading')).toContainText(dnpName);
+  await expect(plays).toContainText('Tir à deux points · Réussi (+2)');
+  await expect(plays).toContainText('8:48 au chronomètre (estimation)');
+  await expect(plays.getByRole('listitem')).toHaveCount(2);
+  await page.setViewportSize({width:390, height:844});
+  const bounds = await plays.boundingBox();
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
+  const tables = page.locator('#box-score .table-wrap, #game-log .table-wrap');
+  await expect(tables).toHaveCount(3);
+  expect(await tables.evaluateAll(elements => elements.every(e => e.scrollWidth <= e.clientWidth))).toBe(true);
+  await page.setViewportSize({width:1280, height:800});
+  await expect(plays.getByRole('link', {name:'Ouvrir sur YouTube'}).first()).toHaveAttribute('href',
+    `https://www.youtube.com/watch?v=${videoId}&t=42s`);
+  await expect(plays.locator('.member-evidence-video')).toBeHidden();
+  await plays.getByRole('button', {name:'Voir à 0:42.125'}).click();
+  const seconds = () => page.evaluate(() => (window as unknown as {__videoSeconds: number}).__videoSeconds);
+  await expect.poll(seconds).toBe(42.125);
+  await plays.getByRole('button', {name:'Voir à 1:15.625'}).click();
+  await expect.poll(seconds).toBe(75.625);
+  await page.evaluate(() => (window as unknown as {__videoError: () => void}).__videoError());
+  await expect(plays.getByRole('status')).toContainText('Vidéo indisponible');
+  await expect(plays.getByRole('link', {name:'Ouvrir sur YouTube'})).toHaveCount(0);
+  await expect(plays).toContainText('1:15.625');
+  await expect(plays).toContainText('Points 4');
+  await plays.getByRole('button', {name:'Réessayer la vidéo'}).click();
+  await expect(plays.locator('[data-status="ready"]')).toBeVisible();
+  await expect.poll(seconds).toBe(75.625);
+  const stale = new URL(page.url());
+  stale.searchParams.set('publication', randomUUID());
+  await page.goto(stale.toString());
+  await expect(plays).toContainText('Les statistiques du match ont changé');
+  await expect(plays.locator('.member-evidence-player')).toHaveCount(0);
+  await plays.getByRole('link', {name:'Actualiser les statistiques'}).click();
+  await expect(plays).toHaveCount(0);
+
+  const playerSummary = page.locator('.member-player-summary');
+  await playerSummary.getByRole('link', {name:/Passes décisives 0/}).first().click();
+  await expect(plays).toContainText('Aucune action');
+  await expect(plays.locator('.member-evidence-player')).toHaveCount(0);
+  await page.goto(`/en/stats?game=${gameId}&player=${caseyId}`);
+  await playerSummary.getByRole('link', {name:/Assists 1/}).click();
+  await expect(plays.getByRole('heading')).toContainText(`${caseyName} · Assists 1`);
+  await expect(plays).toContainText('Assist · Credited (+1)');
+  await expect(plays.getByRole('button', {name:'Watch at 0:42.125'})).toBeVisible();
+  const evidenceUrl = page.url();
+  expect(evidenceUrl).toContain('logValue=');
+  await page.goto(`/en/statkeeper?league=${leagueId}&game=${gameId}`);
+  await expect(page.getByText('Revision published. These statistics are read-only.')).toBeVisible();
+  await page.goto('/en/players');
+  await page.getByRole('button', {name:'Sign out'}).click();
+  await expect(page).toHaveURL(/\/en\/sign-in/);
+  await page.goto(evidenceUrl);
+  await expect(page).toHaveURL(/\/en\/sign-in/);
+  await page.getByLabel('Email').fill('member@courtside.local');
+  await page.getByLabel('Password').fill('courtside-local-member');
+  await page.getByRole('button', {name:'Sign in',exact:true}).click();
+  await expect(page).toHaveURL(/\/en\/stats/);
+  await page.goto(evidenceUrl);
+  await expect(plays).toContainText('Assist · Credited (+1)');
+  const html = await page.content();
+  for (const secret of ['Private operator note','Private clock annotation','Vidéo incomplète',sessionId]) {
+    expect(html).not.toContain(secret);
+  }
+  await page.goto(`/en/statkeeper?league=${leagueId}&game=${gameId}`);
+  await expect(page.getByText('League Statkeeper or Administrator access is required.')).toBeVisible();
+}
+
 test.describe('Statkeeper functional workbench', () => {
   test.skip(!database, 'Requires the disposable seeded local database');
   test.beforeAll(async () => {
@@ -88,6 +165,7 @@ test.describe('Statkeeper functional workbench', () => {
     // Distinguish actions by stable identity even when League labels are identical.
     await page.locator('button[data-action-key="assisted_two"]').click();
     await page.getByLabel('Assister', {exact: true}).selectOption(caseyId);
+    await page.getByLabel('Note', {exact:true}).fill('Private operator note');
     await page.getByRole('button', {name: 'Record occurrence', exact: true}).click(); await saved(page);
     const history = page.getByRole('heading', {name: 'Captured occurrences', exact: true}).locator('..');
     await expect(history.getByRole('row').filter({hasText:'0:42.125'})).toContainText(`${dnpName}, ${caseyName}`);
@@ -123,6 +201,18 @@ test.describe('Statkeeper functional workbench', () => {
     await history.getByRole('row').filter({hasText:'0:48.500'}).getByRole('button', {name:'Void', exact:true}).click(); await saved(page);
     await expect(history.getByRole('row').filter({hasText:'0:48.500'})).toContainText('Revision 3');
 
+    // A second basket gives the member two distinct seeks. The void above must stay out.
+    await at(page,70);
+    const homePossession = page.getByRole('button', {name:'Possession: Harbour Hawks', exact:true});
+    if (await homePossession.isEnabled()) { await homePossession.click(); await saved(page); }
+    await page.getByLabel('Clock accuracy').selectOption('estimated');
+    await page.getByLabel('Clock reason').fill('Private clock annotation');
+    await page.getByLabel('Game clock (m:ss)', {exact:true}).fill('8:48');
+    await at(page,75.625);
+    await page.getByRole('button', {name:dnpName, exact:true}).click();
+    await page.locator('button[data-action-key="made_two"]').click(); await saved(page);
+    await page.getByLabel('Clock accuracy').selectOption('exact');
+
     await at(page,90.25); await page.getByLabel('Game clock (m:ss)', {exact:true}).fill('8:00');
     await page.getByRole('button', {name:'Save resume position'}).click(); await saved(page);
     await page.reload(); await expect(page.getByRole('button', {name:'Play', exact:true})).toBeEnabled();
@@ -139,7 +229,7 @@ test.describe('Statkeeper functional workbench', () => {
     await expect(page.getByRole('button', {name:'Verify revision'})).toBeDisabled();
     await page.getByLabel('Assists', {exact:true}).selectOption('complete');
     const scoringRow = page.getByRole('row').filter({has: page.getByRole('rowheader', {name:dnpName,exact:true})});
-    await expect(scoringRow).toContainText('2');
+    await expect(scoringRow).toContainText('4');
     await page.getByText('Correct participation', {exact:true}).click();
     await page.getByLabel(`${dnpName} — Did not play`, {exact:true}).check();
     await page.getByRole('button', {name:'Save participation'}).click();
@@ -165,7 +255,7 @@ test.describe('Statkeeper functional workbench', () => {
     await page.evaluate(() => (window as unknown as {__videoError: () => void}).__videoError());
     await expect(page.getByText(/Vidéo en chargement ou indisponible/)).toBeVisible();
     await expect(page.getByRole('button', {name:'Lecture', exact:true})).toBeDisabled();
-    expect((await pool.query('select count(*)::int as count from statkeeper_occurrence_revisions where capture_session_id = $1',[sessionId])).rows[0].count).toBe(4);
+    expect((await pool.query('select count(*)::int as count from statkeeper_occurrence_revisions where capture_session_id = $1',[sessionId])).rows[0].count).toBe(5);
     expect((await pool.query('select count(*)::int as count from player_stat_lines where game_id = $1',[gameId])).rows[0].count).toBe(0);
 
     const publish = page.getByRole('button', {name:'Publier la révision'});
@@ -207,16 +297,13 @@ test.describe('Statkeeper functional workbench', () => {
     expect((await pool.query('select command_id, publication_id from statkeeper_publications where capture_session_id = $1',
       [sessionId])).rows).toEqual([publication]);
     expect((await pool.query('select count(*)::int as total from statkeeper_published_contributions m join player_stat_values v on v.id = m.player_stat_value_id where v.publication_id = $1',
-      [publication.publication_id])).rows[0].total).toBe(2);
-    await page.goto(`/fr/stats?game=${gameId}`);
-    const scoringPlayer = page.locator('.member-box-score').getByRole('row').filter({hasText: dnpName});
-    await expect(scoringPlayer).toContainText('2 · Partiel');
-    await scoringPlayer.getByRole('link').click();
-    await expect(page.locator('.member-player-summary')).toContainText('2 · Partiel');
-    await expect(page.locator('.member-leaderboard')).not.toContainText(dnpName);
-    await expect(page.locator('main')).not.toContainText('Vidéo incomplète');
-    await page.goto(`/en/statkeeper?league=${leagueId}&game=${gameId}`);
-    await expect(page.getByText('Revision published. These statistics are read-only.')).toBeVisible();
+      [publication.publication_id])).rows[0].total).toBe(3);
+    await test.step('Follow published plays from both member views', async () => {
+      // Keep the workbench open while its post-publication refresh finishes.
+      const stats = await page.context().newPage();
+      await mockVideo(stats);
+      await checkMemberEvidence(stats, sessionId);
+    });
   });
 
   test('does not disclose a game to an ordinary member or anonymous visitor', async ({page}) => {

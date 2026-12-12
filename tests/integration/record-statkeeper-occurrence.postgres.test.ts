@@ -16,6 +16,7 @@ import {PostgresStatkeeperPossessionStore} from '@/courtside/adapters/postgres/s
 import {PostgresStatkeeperReviewStore} from '@/courtside/adapters/postgres/statkeeper-review-store';
 import {createStatkeeperReviewService, createStatkeeperProjectionPreviewService} from '@/courtside/services/review-statkeeper-session';
 import type {StatkeeperCoverageDeclaration} from '@/courtside/core/statkeeper-coverage';
+import type {StatkeeperClockAnnotation} from '@/courtside/core/statkeeper-event-ledger';
 import {createStatkeeperParticipationService} from '@/courtside/services/replace-statkeeper-participation';
 import {PostgresStatkeeperParticipationStore} from '@/courtside/adapters/postgres/statkeeper-participation-store';
 import {createStatkeeperProgressService} from '@/courtside/services/save-statkeeper-progress';
@@ -1051,8 +1052,9 @@ describeWithDatabase('PostgreSQL Statkeeper occurrence capture and possession co
     return {...reviewCommand(version), type: 'verify_statkeeper_revision' as const, gameId: ids.game};
   }
 
-  async function publicationCommand(dnp = false) {
-    await service()(command(randomUUID()));
+  async function publicationCommand(dnp = false, clock?: StatkeeperClockAnnotation) {
+    const capture = command(randomUUID());
+    await service()({...capture, clock: clock ?? capture.clock});
     const review = createStatkeeperReviewService(new PostgresStatkeeperReviewStore(pool));
     await review(reviewCommand(3));
     if (dnp) await createStatkeeperParticipationService(new PostgresStatkeeperParticipationStore(pool))(
@@ -1127,6 +1129,74 @@ describeWithDatabase('PostgreSQL Statkeeper occurrence capture and possession co
     expect(reloaded.game.homeScore).toBe(2);
     expect(reloaded.session!.preview.teams[0]!.officialPoints).toBe(80);
     expect(reloaded.session!.preview.playerLines[0]!.values[0]!.coverageStatus).toBe('partial');
+  });
+
+  it('keeps member evidence pinned to the published event and labels while a later void is in review', async () => {
+    const playerStatLineId = await manualLine(9);
+    const request = await publicationCommand(false, {state: 'estimated', remainingMs: 558000, reason: 'Private clock note'});
+    const {occurrenceRevisionId, eventId} = (await preview()).playerLines[0]!.values[0]!.contributions[0]!;
+    const {publicationId, ledgerVersion} = await publish()(request);
+    const selection = {surface: 'box' as const, gameId: ids.game, playerId: ids.playerA, playerStatLineId,
+      statKey: 'points', expectedPublicationId: publicationId};
+    const store = new PostgresMemberStatisticsStore(pool);
+    const {evidence} = await store.load(ids.statkeeperAccount, ids.season, selection);
+    expect(evidence).toMatchObject({
+      status: 'published', publicationId, playerStatLineId, gameId: ids.game, playerId: ids.playerA,
+      profileVersionId: ids.profile, statKey: 'points', recordedValue: 2, coverageStatus: 'partial',
+      verificationStatus: 'confirmed', fullLabel: {en: 'Points', fr: 'Points'}, shortLabel: {en: 'PTS', fr: 'PTS'},
+      media: {mediaId: ids.media, provider: 'youtube', providerAssetId: 'capture_fixture'},
+      contributions: [{eventId, occurrenceId: ids.occurrence, occurrenceRevisionId, increment: 2,
+        timestampMs: 42000, window: {startMs: 41000, endMs: 43000}, period: {kind: 'regulation', ordinal: 1},
+        clock: {state: 'estimated', remainingMs: 558000}, eventLabel: {en: 'Two-point shot', fr: 'Tir à deux points'},
+        outcomeLabel: {en: 'Made', fr: 'Réussi'}}]
+    });
+    for (const secret of [ids.statkeeperAccount, ids.adminAccount, ids.session, ids.workingRevision, request.commandId,
+      'Private clock note', 'Panier près du cercle', 'Vidéo incomplète', 'operator_note', 'canonical_payload']) {
+      expect(JSON.stringify(evidence)).not.toContain(secret);
+    }
+
+    const profile = switchingProfile();
+    await createStatkeeperProfileActivationService(new PostgresStatkeeperPreflightStore(pool))({
+      type: 'activate_statkeeper_profile', commandId: randomUUID(), actorAccountId: ids.adminAccount,
+      leagueId: ids.league, expectedCurrentProfileVersionId: ids.profile,
+      definition: {...profile, projectedStatistics: profile.projectedStatistics.map(s => ({...s,
+        fullLabel: {en: 'Updated points', fr: 'Nouveaux points'}}))}
+    });
+    // Model an open correction without republishing the amended ledger.
+    await pool.query(`update statkeeper_capture_sessions set lifecycle_status = 'in_review', working_revision_id = $1
+      where id = $2`, [randomUUID(), ids.session]);
+    await correctionService({now: () => new Date()})(correctionCommand('void_statkeeper_occurrence', occurrenceRevisionId,
+      {expectedLedgerVersion: ledgerVersion, reason: 'Private correction'}));
+    expect((await store.load(ids.adminAccount, ids.season, selection)).evidence).toEqual(evidence);
+    expect((await store.load(ids.adminAccount, randomUUID(), selection)).evidence).toEqual({status: 'inaccessible'});
+    for (const change of [{playerId: ids.playerB}, {gameId: randomUUID()}, {playerStatLineId: randomUUID()}]) {
+      expect((await store.load(ids.adminAccount, ids.season, {...selection, ...change})).evidence).toEqual({status: 'inaccessible'});
+    }
+    await pool.query('update league_statkeeper_assignments set revoked_at = now(), revoked_by_account_id = $1 where id = $2',
+      [ids.adminAccount, ids.statkeeperAssignment]);
+    expect((await store.load(ids.statkeeperAccount, ids.season, selection)).evidence).toEqual({status: 'inaccessible'});
+    const otherLeague = randomUUID();
+    await pool.query("insert into leagues (id, name, timezone, default_language) values ($1, 'Other', 'Europe/Paris', 'fr')",
+      [otherLeague]);
+    await pool.query('insert into league_admin_assignments (id, league_id, user_account_id) values ($1,$2,$3)',
+      [randomUUID(), otherLeague, ids.statkeeperAccount]);
+    expect(await store.load(ids.statkeeperAccount, ids.season, selection)).toMatchObject({
+      hasAccess: true, league: {id: otherLeague}, evidence: {status: 'inaccessible'}
+    });
+  });
+
+  it('exposes an unavailable game clock without its explanation and preserves partial zero', async () => {
+    const playerStatLineId = await manualLine(null);
+    const zeroLineId = await manualLine(null, false);
+    await publish()(await publicationCommand(false, {state: 'unavailable', reason: 'Private explanation'}));
+    const store = new PostgresMemberStatisticsStore(pool);
+    const selection = {surface: 'log' as const, gameId: ids.game, playerId: ids.playerA, playerStatLineId,
+      statKey: 'points', expectedPublicationId: null};
+    const {evidence} = await store.load(ids.adminAccount, ids.season, selection);
+    expect(evidence).toMatchObject({status: 'published', contributions: [{clock: {state: 'unavailable', remainingMs: null}}]});
+    expect(JSON.stringify(evidence)).not.toContain('Private explanation');
+    expect((await store.load(ids.adminAccount, ids.season, {...selection, playerId: ids.playerB, playerStatLineId: zeroLineId})).evidence)
+      .toMatchObject({status: 'published', recordedValue: 0, coverageStatus: 'partial', contributions: []});
   });
 
   it('keeps complete zero in rankings and ignores unnecessary discrepancy acceptance', async () => {

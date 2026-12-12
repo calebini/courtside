@@ -29,6 +29,7 @@ and a protected administration area for the people who run the league.
 - Private Player display-name and profile-photo management
 - League-wide scoring leaderboard for admitted members
 - Season Player directory, individual game logs, and completed-game box scores
+- Published Statkeeper values linked to the contributing plays and their video timestamps
 - Explicit distinction between unknown statistics, known zero, provisional values, and confirmed
   values
 

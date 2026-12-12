@@ -22,20 +22,20 @@ the checks for the behavior that caller uses.
 
 There are two distinct delivery classes:
 
-- **Existing workflow:** these services and adapters already support capture. A slice can adopt
-  individual operations as it changes the corresponding workflow.
-- **Future delivery:** Member evidence navigation and replacement publication will introduce
-  their remaining operations with their first callers.
+- **Existing workflow:** these services and adapters support capture, publication and member
+  reads. A slice can adopt individual operations as it changes the corresponding workflow.
+- **Future delivery:** Replacement publication will introduce its remaining operations with
+  its first caller.
 
 | ID | Interface | Provider → consumer | Class |
 | --- | --- | --- | --- |
 | SI-01 | Trusted identity and current access | Courtside identity/access → Statkeeper and member delivery | Existing workflow |
 | SI-02 | Competition context | League → Statkeeper | Existing workflow |
-| SI-03 | Profile versions and active selection | Statkeeper profile semantics + League selection → capture and member presentation | Existing workflow; generic member consumption later |
-| SI-04 | Game Media and playback | Courtside Media/provider adapter → Statkeeper; published evidence later | Existing workflow; member evidence later |
+| SI-03 | Profile versions and active selection | Statkeeper profile semantics + League selection → capture and member presentation | Existing workflow |
+| SI-04 | Game Media and playback | Courtside Media/provider adapter → Statkeeper and member statistics | Existing workflow |
 | SI-05 | Authorized Statkeeper facade | Statkeeper → application delivery | Existing workflow |
 | SI-06 | Transactional publication acceptance | League statistics → Statkeeper orchestration | First publication delivered, replacement later |
-| SI-07 | Published evidence projection | League stat-line reads and Statkeeper publication reads → Courtside member statistics | Future delivery |
+| SI-07 | Published evidence projection | League stat-line reads and Statkeeper publication reads → Courtside member statistics | Existing workflow |
 
 ## Common Contract Rules
 
@@ -64,7 +64,7 @@ in that transaction; collaborators cannot begin/commit independent transactions,
 after callback completion, or fetch material context through another pool connection. Services
 receive domain operations, not `PoolClient`, SQL strings, or network APIs.
 
-Read-only queue, workbench, preview, and future published-evidence assembly use a consistent snapshot
+Read-only queue, workbench, preview, and published-evidence assembly use a consistent snapshot
 of all participating records. A preview is not a reservation and a read DTO is not a write credential.
 Writes re-read the required basis under their existing locks. Do not fetch a roster/profile on one
 request and treat it as authoritative on a later write merely because it came from an internal port.
@@ -183,14 +183,14 @@ immutable next-version creation, pointer replacement, audit, and receipt in one 
 The result remains `ActivateStatkeeperProfileResult`; do not expose the pointer writer to delivery.
 
 New sessions require an active version. Resume loads the session's pinned version even if the
-League's active pointer changes or is unset. Member presentation will use the published version,
-not the newest vocabulary. This interface adds no arbitrary executable rules, global event catalog,
+League's active pointer changes or is unset. Member presentation uses the version pinned at
+publication. This interface adds no arbitrary executable rules, global event catalog,
 profile editor, or new statistic calculation primitives.
 
 ## SI-04 — Game Media and Playback
 
 **Owner:** Courtside Media identity/association, with provider-specific adapters. **Consumer:**
-Statkeeper preflight and workspace, later member evidence delivery.
+Statkeeper preflight, workspace and member evidence delivery.
 
 The pure YouTube reference normalizer retains the existing accepted inputs and returns canonical
 provider asset identity plus original reference. It makes no network request and does not certify
@@ -218,8 +218,8 @@ binding, not the physical truth of the browser click. Game-clock annotation stay
 
 Evidence navigation consumes a structured Media reference plus evidence offset; adapters derive
 embed/provider links without altering canonical time. Failed playback reports unavailable, not a
-fake timestamp. Saved records remain intact. Later member
-reads report unavailable evidence without discarding published statistics. This defines neither
+fake timestamp. Saved records remain intact. Member reads report unavailable evidence without
+discarding published statistics. This defines neither
 media replacement/remapping nor multi-camera synchronization, uploads, downloads, or clip extraction.
 
 ## SI-05 — Authorized Statkeeper Facade
@@ -338,7 +338,7 @@ the original receipt and cannot create another Publication, audit, value change,
 separate queue, remote call, or two-transaction workflow would require a new accepted consistency
 decision; it is not an interchangeable implementation of this interface.
 
-## SI-07 — Published Evidence Projection (Future Delivery)
+## SI-07 — Published Evidence Projection
 
 League member statistics composes two reads in one consistent snapshot, under current SI-01
 admission. League statistics supplies the authoritative current line, value and Publication
@@ -387,8 +387,7 @@ to internal revision history. Membership controls Courtside's display, not a cop
 
 ## Adoption Checks and Scope Gates
 
-These are acceptance requirements for later implementation, not claims that new interface tests
-already exist. Existing Statkeeper tests remain preservation evidence.
+Each slice exercises the checks for the operations it adopts and preserves existing behavior.
 
 | Boundary | Required evidence when implemented |
 | --- | --- |
@@ -402,7 +401,7 @@ already exist. Existing Statkeeper tests remain preservation evidence.
 | SI-05 | English/French action identities, compound capture, reversible possession, corrections, resume, stale handling, and accepted-with-failed-refresh behavior preserved. |
 | Transaction composition | All participating ports use the same connection/scope; no nested independent commits; failed writes preserve complete state; repeatable-read composition stays consistent. |
 | SI-06 | Manual conversion/DNP conflict, no direct post-publication manual edit, stale verified basis, a line edited or created between verification and publication, full rollback and post-commit recovery exercised. Test immutable replacement with published corrections. |
-| SI-07, later | A key visible only on the Game log yields evidence there and an inaccessible result on the box score, and vice versa. Hidden keys yield neither value nor evidence. Working corrections preserve the published revision, zero/partial/manual cases stay distinct, stale publications prompt refresh, and unavailable video and private fields follow the member-read rules. |
+| SI-07 | A key visible only on the Game log yields evidence there and an inaccessible result on the box score, and vice versa. Hidden keys yield neither value nor evidence. Working corrections preserve the published revision, zero/partial/manual cases stay distinct, stale publications prompt refresh, and unavailable video and private fields follow the member-read rules. |
 | Identity preservation | Canonical fixture bytes/hashes and projector identity unchanged by extraction; receipt replay does not depend on file location or new facade naming. |
 
 Select operations by the workflow a slice delivers. For example, a preflight change that needs

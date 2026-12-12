@@ -1,8 +1,8 @@
 # Authenticated Member Player Statistics
 
 - Status: accepted
-- Spec version: 0.2.0
-- Last updated: 2026-08-18
+- Spec version: 0.3.0
+- Last updated: 2026-12-12
 
 ## Purpose
 
@@ -11,9 +11,8 @@ statistics. Public schedules, results, and standings remain Team-level surfaces.
 statistics belong to an authenticated member experience so the League can make performance visible
 and enjoyable without publishing Player records to the open web.
 
-This specification defines the visibility, aggregation, and delivery rules for the initial
-points-first experience. It preserves the accepted two-stage collection model: points are delivered
-first, while detailed basketball statistics are a later additive stage.
+The points leaderboard and manual points workflow coexist with published, League-defined
+Game statistics. Members can follow a recorded Statkeeper value to the plays behind it.
 
 ## Member Audience and Authorization
 
@@ -21,6 +20,7 @@ An Account may read member statistics for a League only after authentication, pr
 server-side confirmation of at least one current trusted League relationship:
 
 - an active League Administrator Assignment for that League;
+- an active League Statkeeper Assignment for that League;
 - an active Team Captain Assignment for a Season Team in that League; or
 - an approved Player Management Relationship to a Player owned by that League.
 
@@ -32,8 +32,9 @@ separately accepted specification.
 
 Every admitted member may view every Player's member-visible statistics within the same League.
 Viewing a Player never grants management authority over that Player. Profile mutation continues to
-require an approved Player Management Relationship or League Administrator authority, and official
-statistic mutation remains restricted to League Administrators.
+require an approved Player Management Relationship or League Administrator authority, and manual
+points entry remains restricted to League Administrators. Member access alone grants no
+Statkeeper capture or publication authority.
 
 All authorization and reads are server-mediated. Browser code receives only the authorized member
 projection and receives no database credentials or direct access to authoritative domain tables.
@@ -72,7 +73,7 @@ effective at the Game competition eligibility anchor. This row set describes sta
 coverage among eligible Players, not a lineup or appearance record. The UI must not say or imply
 that every listed Player participated in the Game.
 
-Each Player row displays points availability and value separately from verification:
+For manual points, the box score displays availability and value separately from verification.
 
 - no Player Stat Line or unknown points displays as `not recorded`;
 - any known points value displays numerically, including known zero as `0`; and
@@ -125,29 +126,30 @@ Use the current publication's pinned `player_points` statistic on each configure
 Display confirmed partial subtotals with a partial label, including zero. Exclude these subtotals
 from totals, averages, denominators and rank. Manual lines retain the known-points rules above.
 
-## Stage Two: Detailed Statistics
+## Published Game Statistics and Video
 
-Detailed basketball statistics are a later additive stage. Stage Two extends the existing Player
-Stat Line identity rather than creating a second performance record. Each added statistic remains
-nullable so unknown differs from known zero, and the line may remain partial while only some fields
-are available.
+[Decision 0035](decisions/0035-deliver-member-statkeeper-evidence.md) extends the same Game log
+and box score with Statkeeper values. Use the labels and display order from the Profile Version
+pinned at publication. Show only statistics enabled for that surface. A known zero is selectable,
+a partial subtotal carries a partial label, and an unknown value remains unrecorded.
 
-The member UI must reveal detailed fields only after their vocabulary, validation, aggregation,
-and collection workflow are separately accepted and delivered. The same completed-Game box score
-may then add the accepted detailed-stat columns; it must not create a parallel performance record
-or render unavailable fields as zero. Each aggregate must define and expose its own known-value
-coverage. Detailed leaderboards, appearance counts, minimum sample sizes, and derived rates require
-explicit rules and must not be inferred from the points-first leaderboard.
+A member selecting a published number can inspect its contributing plays, seek the embedded
+recording, or open a timestamped YouTube link. Apply [SI-07](statkeeper-interfaces.md#si-07--published-evidence-projection)
+on every selection, including direct links. Empty contribution sets preserve the value and coverage
+state. Manual points have no video evidence. Unavailable playback preserves the published play
+details. Never substitute unpublished corrections or another publication for the selected evidence.
 
-Example future fields such as rebounds, assists, steals, blocks, and fouls are illustrative rather
-than accepted Stage Two schema.
+Each additional statistic uses the existing Player Stat Line identity and remains nullable.
+Only expose statistics with accepted collection, validation and aggregation rules. Detailed
+Season leaderboards, appearance counts, minimum sample sizes and derived rates require their own
+rules. Each aggregate must state its known-value coverage independently of points.
 
 ## Privacy and Disclosure
 
 The member projection may disclose Player display name, Season Team attribution, completed Game
-context, known Player statistics, completeness where relevant, and verification state. It does not
-disclose User Account identity, email address, Player Management Relationships, administrative
-reasons, Audit Records, Command Receipts, or prior corrected values.
+context, known Player statistics, coverage, verification and the published play details
+allowed by SI-07. Exclude User Account identity, email address, Player Management Relationships,
+administrative reasons, Audit Records, Command Receipts and prior corrected values.
 
 This specification does not make Player profiles, profile photos, rosters, Player Stat Lines, or
 game logs public. Profile-photo visibility remains governed by
@@ -162,6 +164,6 @@ labels are required, and Game dates render in the League timezone. The read mode
 authoritative records for delivery but does not become an editable source of truth.
 
 Member home-page organization, notifications, comparisons, badges, charts, exports, fantasy-style
-features, public Player pages, detailed statistics, and member statistic corrections remain
+features, public Player pages, and member statistic corrections remain
 deferred. Future member features must reuse this admission and read-authorization boundary unless a
 later accepted specification changes it.

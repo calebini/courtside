@@ -266,19 +266,40 @@ describeWithDatabase('PostgreSQL points-first Player Stat Lines', () => {
         }))}))
       });
       const {session} = await loadStatkeeperWorkbench(pool, ids.admin, ids.game);
-      await createStatkeeperPublicationService(new PostgresStatkeeperPublicationStore(pool))({
+      const {publicationId} = await createStatkeeperPublicationService(new PostgresStatkeeperPublicationStore(pool))({
         type: 'publish_statkeeper_revision', commandId: nextId(), gameId: ids.game, actorAccountId: ids.admin,
         captureSessionId: session!.id, expectedLedgerVersion: session!.ledgerVersion,
         expectedLedgerBasisHash: session!.verification!.ledgerBasisHash, expectedProjectionHash: session!.verification!.projectionHash,
         acceptDiscrepancy: true, reason: 'Missing video'
       });
-      const season = (await new PostgresMemberStatisticsStore(pool).load(ids.admin, ids.season)).selectedSeason!;
+      const store = new PostgresMemberStatisticsStore(pool);
+      const season = (await store.load(ids.admin, ids.season)).selectedSeason!;
       const box = season.completedGames[0]!.homePlayers[0]!;
       const log = season.players.find(player => player.id === ids.playerA)!.gameLog[0]!;
       expect(box.points).toBe(showOnBoxScore ? 2 : null);
       expect(log.points).toBe(showOnMemberGameLog ? 2 : null);
       expect(Boolean(box.partialPoints)).toBe(showOnBoxScore);
       expect(Boolean(log.partialPoints)).toBe(showOnMemberGameLog);
+
+      const {id: playerStatLineId} = (await pool.query<{id: string}>(
+        'select id from player_stat_lines where player_id = $1 and game_id = $2', [ids.playerA, ids.game])).rows[0]!;
+      const selection = {playerId: ids.playerA, gameId: ids.game, playerStatLineId, statKey: 'marques'};
+      for (const [surface, visible] of [['box', showOnBoxScore], ['log', showOnMemberGameLog]] as const) {
+        for (const expectedPublicationId of [null, publicationId]) {
+          const {evidence} = await store.load(ids.admin, ids.season, {...selection, surface, expectedPublicationId});
+          if (visible) expect(evidence).toMatchObject({status: 'published', ...selection, publicationId, recordedValue: 2,
+            coverageStatus: 'partial', contributions: [{increment: 2, timestampMs: 12000}]});
+          else expect(evidence).toEqual({status: 'inaccessible'});
+        }
+        // A stale association cannot reveal whether an off-surface key exists.
+        expect((await store.load(ids.admin, ids.season, {...selection, surface, expectedPublicationId: nextId()})).evidence)
+          .toEqual({status: visible ? 'stale' : 'inaccessible'});
+        expect((await store.load(ids.admin, ids.season, {...selection, surface, statKey: 'points',
+          expectedPublicationId: null})).evidence).toEqual({status: 'inaccessible'});
+        expect((await store.load(ids.admin, ids.season, {...selection, surface, statKey: 'assists',
+          expectedPublicationId: publicationId})).evidence).toMatchObject({status: 'published', statKey: 'assists',
+          recordedValue: 0, coverageStatus: 'complete', shortLabel: {en: 'AST', fr: 'PDS'}, contributions: []});
+      }
     });
 
   it('stores the pinned profile values on the original line and protects the whole Game after ownership changes', async () => {

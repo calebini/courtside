@@ -1,0 +1,160 @@
+.member-stats-shell .published-box {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.member-evidence-hint,
+.member-evidence-summary,
+.member-evidence-status {
+  margin: 0.65rem 0;
+  color: #4c566b;
+  font-size: 0.9rem;
+}
+
+.member-stat-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  min-width: 7rem;
+}
+
+.member-stat-values a {
+  display: inline-block;
+  padding: 0.45rem 0.6rem;
+  border-radius: 0.4rem;
+  background: #f6eee1;
+  text-underline-offset: 0.18em;
+  font-variant-numeric: tabular-nums;
+}
+
+.member-stat-values abbr {
+  text-decoration: none;
+}
+
+.member-stat-values a:hover,
+.member-stat-values a[aria-current] {
+  background: #fbe0ce;
+}
+
+.member-evidence {
+  margin-bottom: 1rem;
+  scroll-margin-top: 1rem;
+  border-top: 0.25rem solid #b5492b;
+  overflow-wrap: anywhere;
+}
+
+.member-evidence-heading,
+.member-evidence-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.85rem;
+}
+
+.member-evidence-heading {
+  margin-bottom: 0.75rem;
+}
+
+.member-evidence-heading p,
+.member-evidence > p:last-child {
+  margin: 0;
+}
+
+.member-evidence h2 {
+  font-size: clamp(1.45rem, 3vw, 2.15rem);
+}
+
+.member-evidence-player {
+  display: grid;
+  gap: 0.85rem;
+  align-items: start;
+  margin-top: 1rem;
+}
+
+.member-evidence-video {
+  overflow: hidden;
+  border-radius: 0.55rem;
+  background: #17223b;
+  aspect-ratio: 16 / 9;
+  min-height: 200px;
+}
+
+.member-evidence-video iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: none;
+}
+
+.member-evidence-events {
+  margin: 0;
+  padding-left: 1.65rem;
+  max-height: 24rem;
+  overflow-y: auto;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+
+.member-evidence-events li {
+  padding: 0.7rem;
+  border-bottom: 1px solid #e1d8c8;
+}
+
+.member-evidence-events li[aria-current=true] {
+  background: #f4eee3;
+  border-radius: 0.55rem;
+}
+
+.member-evidence-actions {
+  justify-content: start;
+  margin-top: 0.4rem;
+}
+
+.member-evidence button {
+  min-height: 2.5rem;
+  padding: 0.45rem 0.85rem;
+  font-size: 0.85rem;
+}
+
+@media (min-width: 850px) {
+  .member-evidence-player:is([data-status=loading], [data-status=ready]) {
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  }
+  .member-evidence-video {
+    grid-row: 1 / span 2;
+  }
+}
+
+@media (max-width: 600px) {
+  .member-box-score table,
+  .member-player-summary table {
+    white-space: normal;
+  }
+
+  .member-box-score tbody th,
+  .member-player-summary tbody th,
+  .member-stat-values {
+    overflow-wrap: anywhere;
+  }
+
+  .member-box-score :is(th, td),
+  .member-player-summary :is(th, td) {
+    padding-inline: 0.25rem;
+  }
+
+  .member-player-summary thead th {
+    font-size: 0.62rem;
+    letter-spacing: 0.02em;
+  }
+
+  .member-stat-values {
+    min-width: 0;
+    text-align: left;
+  }
+
+  .member-stat-values a {
+    padding-inline: 0.4rem;
+  }
+}
